@@ -4,3 +4,10 @@ simulacro_resultados_*.txt
 __pycache__/
 *.pyc
 *.db
+
+# Release 2: secretos que no van al repo
+WM_Registry/certs/
+WM_WS/certs/
+*.key
+*.pem
+node_modules/
