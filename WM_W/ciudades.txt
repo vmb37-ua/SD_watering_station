@@ -1,0 +1,3 @@
+# <ID_WS>,<ciudad>,<pais>  (se puede cambiar con WM_W en marcha)
+WS1,Alicante,ES
+WS2,Madrid,ES

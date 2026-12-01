@@ -1,0 +1,8 @@
+{
+  "name": "wm-front",
+  "version": "2.0.0",
+  "description": "Panel web de WaterManagement que pide los datos a API_Central",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" }
+}
