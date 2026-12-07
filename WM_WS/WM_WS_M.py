@@ -6,6 +6,8 @@ REGISTRY = ""
 CA = None
 # Clave simetrica que nos da la central al autenticarnos, None si no tenemos
 CLAVE = None
+# True si la central nos ha revocado la clave, entonces no se reconecta solo
+REVOCADA = False
 
 STX = b'\x02'
 ETX = b'\x03'
@@ -172,16 +174,32 @@ def conectar_central(ip, puerto, id_ws, ubicacion):
         return None
 
 def hablar_central(central, mensaje):
-    # Se manda por la conexion que ya esta abierta
-    if central is None:
+    # Se manda por la conexion que ya esta abierta, cifrado con la clave que nos dio la central
+    global CLAVE, REVOCADA
+    if central is None or CLAVE is None:
         return None
     try:
-        enviar(central, mensaje)
-        return recibir(central)
+        enviar(central, Fernet(CLAVE.encode()).encrypt(mensaje.encode()).decode())
+        respuesta = recibir(central)
     except OSError:
-        print("No puedo hablar con la central")
+        print("Imposible conectar con WM_Central")
         central.close()
         return None
+    try:
+        return Fernet(CLAVE.encode()).decrypt(respuesta.encode()).decode()
+    except InvalidToken:
+        pass
+    # Si no se descifra es que la central nos contesta en claro: KO_KEY o ERR
+    if respuesta.startswith("KO_KEY"):
+        # Nos han revocado la clave, no volvemos a entrar hasta que se reautentique desde el menu
+        print("La central ha revocado mi clave, fuera de servicio hasta reautenticar")
+        CLAVE = None
+        REVOCADA = True
+        central.close()
+        return None
+    # La central no entiende lo que le mandamos (claves distintas en cada lado)
+    print("Mensajes con WM_Central no comprensibles:", respuesta)
+    return respuesta
 
 def abrir_servidor(puerto):
     servidor = socket.socket(socket.AF_INET, socket.SOCK_STREAM)#crear socket
@@ -230,8 +248,8 @@ def main():
     while True:
         vueltas += 1
 
-        # Si se ha caido la central intentamos conectar otra vez
-        if central is None:
+        # Si se ha caido la central intentamos conectar otra vez, menos si nos han revocado la clave
+        if central is None and not REVOCADA:
             central = conectar_central(ip_central, puerto_central, id_ws, ubicacion)
             if central is not None and averia:
                 # La central se olvida de la averia al volver a autenticarnos, hay que repetirsela
