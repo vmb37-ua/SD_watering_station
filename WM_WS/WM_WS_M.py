@@ -1,9 +1,11 @@
 import socket,sys,time,os,json,ssl,urllib.request,urllib.error
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 
 # Direccion del registry y su certificado (si es autofirmado), se rellenan en el main
 REGISTRY = ""
 CA = None
+# Clave simetrica que nos da la central al autenticarnos, None si no tenemos
+CLAVE = None
 
 STX = b'\x02'
 ETX = b'\x03'
@@ -129,8 +131,14 @@ def baja_registry(id_ws):
 # ---- Central ----
 
 def conectar_central(ip, puerto, id_ws, ubicacion):
-    # Una sola conexion que se queda abierta: saludo, REG y AUTH
+    # Una sola conexion que se queda abierta: saludo y AUTH
     # La central solo deja mandar ALERT y CLEAR por la misma conexion por la que se hizo el AUTH
+    global CLAVE
+    # Sin credencial no podemos hacer el token, primero hay que darse de alta en el registry
+    credencial = leer_credencial(id_ws)
+    if credencial is None:
+        print("No estoy dado de alta en el registry, no me puedo autenticar")
+        return None
     try:
         central = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         # Si la central muere de golpe no llega nada, con el timeout si en 5 segundos no contesta salta un error y la damos por caida
@@ -141,15 +149,23 @@ def conectar_central(ip, puerto, id_ws, ubicacion):
             print("La central no ha contestado al saludo")
             central.close()
             return None
-        # Nos registramos siempre, si la estacion ya existe la central solo le cambia la ubicacion
-        enviar(central, "REG#" + id_ws + "#" + ubicacion)
-        print("Respuesta de la central:", recibir(central))
-        enviar(central, "AUTH#" + id_ws)
+        # El alta ya no se hace aqui sino en el registry, a la central solo le mandamos el token
+        enviar(central, "AUTH#" + id_ws + "#" + crear_token(id_ws, credencial))
         respuesta = recibir(central)
-        print("Respuesta de la central:", respuesta)
-        if not respuesta.startswith("OK_AUTH"):
+        campos = respuesta.split("#")
+        if campos[0] != "OK_AUTH":
+            # KO_AUTH#id#motivo
+            print("La central no me deja entrar:", respuesta)
             central.close()
             return None
+        # OK_AUTH#id#ubicacion#clave cifrada con nuestra credencial, solo nosotros la podemos abrir
+        try:
+            CLAVE = Fernet(credencial.encode()).decrypt(campos[3].encode()).decode()
+        except (InvalidToken, IndexError):
+            print("No puedo descifrar la clave que me manda la central")
+            central.close()
+            return None
+        print("Autenticado en la central, ubicacion:", campos[2])
         return central
     except OSError:
         print("No puedo hablar con la central")
