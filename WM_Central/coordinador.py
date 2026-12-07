@@ -258,6 +258,26 @@ class Coordinador:
         self.estado.persistir(estacion)
         self.estado.log(f"Avería de {estacion} resuelta -> {est.estado()}")
 
+    # Alta del operario para la api
+    def alta_operario(self, id, nombre, ip):
+            id = str(id or "").strip()
+            if not id:
+                return "Falta el id del operario"
+            
+            nombre = str(nombre or "").strip() or id
+            self.estado.alta_operario(id, nombre)
+            self.estado.auditar("OPERARIO_ALTA", f"Alta del operario {id} ({nombre})", quien="PANEL", ip=ip)
+            return None
+
+    # Lista de info de los riegos en curso
+    def riegos_en_curso(self):
+            lista = []
+            for e in list(self.estado.estaciones.values()):
+                s = e.sesion
+                if s:
+                    lista.append({"ws_id": e.id, "request_id": s["request_id"], "operador": s["operator_id"], "estado": s["estado"], "duracion": s["duracion"], "transcurrido": s["transcurrido"], "caudal": s["caudal"], "volumen": s["volumen"]})
+            return lista
+
     def orden(self, accion, destino, duracion=30):
         if destino == "*":
             destinos = list(self.estado.estaciones)  

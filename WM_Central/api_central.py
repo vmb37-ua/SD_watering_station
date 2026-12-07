@@ -5,7 +5,7 @@ from urllib.parse import urlparse, parse_qs
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "")
 WEATHER_API_KEY = os.getenv("WEATHER_API_KEY", "")
 
-
+# solución un poco chapucera para tener acceso a coord y puerto sin ser variables globales
 def arrancar_api(coord, puerto):
 
     estado = coord.estado
@@ -66,7 +66,7 @@ def arrancar_api(coord, puerto):
 
             # GET /api/estado
             if recurso == "estado" and len(ruta) == 2:
-                self._responder(200, {"estaciones": estado.instantanea(), "eventos": list(estado.mensajes)[-60:][::-1],"operadores": estado.operarios(), "riegos": riegos_en_curso(), "historial": estado.riegos(10),"auditoria": estado.auditoria(30), "hora": time.strftime("%H:%M:%S")})
+                self._responder(200, {"estaciones": estado.instantanea(), "eventos": list(estado.mensajes)[-60:][::-1],"operadores": estado.operarios(), "riegos": coord.riegos_en_curso(), "historial": estado.riegos(10),"auditoria": estado.auditoria(30), "hora": time.strftime("%H:%M:%S")})
 
             # GET /api/estaciones
             elif recurso == "estaciones" and len(ruta) == 2:
@@ -85,7 +85,7 @@ def arrancar_api(coord, puerto):
 
             # GET /api/riegos
             elif recurso == "riegos" and len(ruta) == 2:
-                self._responder(200, {"en_curso": riegos_en_curso(), "historial": estado.riegos(20)})
+                self._responder(200, {"en_curso": coord.riegos_en_curso(), "historial": estado.riegos(20)})
 
             # GET /api/clima
             elif recurso == "clima" and len(ruta) == 2:
@@ -118,7 +118,7 @@ def arrancar_api(coord, puerto):
             elif ruta == ["api", "operarios"]:
                 if not self._permitido(ADMIN_TOKEN, "PANEL"):
                     return
-                error = alta_operario(cuerpo.get("id"), cuerpo.get("nombre"), self._ip())
+                error = coord.alta_operario(cuerpo.get("id"), cuerpo.get("nombre"), self._ip())
 
             else:
                 return self._responder(404, {"error": "no encontrado"})
@@ -147,7 +147,7 @@ def arrancar_api(coord, puerto):
 
             # PUT /api/operaios/{id}
             elif len(ruta) == 3 and ruta[:2] == ["api", "operarios"]:
-                error = alta_operario(ruta[2], cuerpo.get("nombre"), self._ip())
+                error = coord.alta_operario(ruta[2], cuerpo.get("nombre"), self._ip())
 
             else:
                 return self._responder(404, {"error": "no encontrado"})
@@ -187,25 +187,6 @@ def arrancar_api(coord, puerto):
         # Este override de la funcion de BaseHTTPRequestHandler lo hacemos para que no imprima muchísimas líneas en el front
         def log_message(self, *args):
             pass  
-
-    def alta_operario(id, nombre, ip):
-        id = str(id or "").strip()
-        if not id:
-            return "Falta el id del operario"
-        
-        nombre = str(nombre or "").strip() or id
-        estado.alta_operario(id, nombre)
-        estado.auditar("OPERARIO_ALTA", f"Alta del operario {id} ({nombre})", quien="PANEL", ip=ip)
-        return None
-
-    def riegos_en_curso():
-        lista = []
-        for e in list(estado.estaciones.values()):
-            s = e.sesion
-            if s:
-                lista.append({"ws_id": e.id, "request_id": s["request_id"], "operador": s["operator_id"], "estado": s["estado"],
-                              "duracion": s["duracion"], "transcurrido": s["transcurrido"], "caudal": s["caudal"], "volumen": s["volumen"]})
-        return lista
 
     servidor = ThreadingHTTPServer(("0.0.0.0", puerto), Manejador)
     threading.Thread(target=servidor.serve_forever, daemon=True).start()
