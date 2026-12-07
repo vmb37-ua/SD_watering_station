@@ -237,6 +237,8 @@ def main():
 
     servidor = abrir_servidor(puerto_engine)
     engine = None # El socket del engine, None si todavia no se ha conectado
+    clave_engine = None # La ultima clave que le hemos mandado al engine
+    clave_pendiente = True # Para mandarsela al engine nada mas conectarse
 
     # Sin engine no se puede regar, asi que empezamos con averia hasta que conteste OK
     averia = True
@@ -268,6 +270,7 @@ def main():
                 print("Engine conectado desde", addr)
                 # Lo primero es decirle al engine que estacion es, el id solo lo sabe el monitor
                 enviar(engine, "ID#" + id_ws + "#" + ubicacion)
+                clave_pendiente = True
             except OSError:
                 pass
             continue
@@ -275,6 +278,12 @@ def main():
         # Cada segundo le preguntamos al engine si esta bien
         latidos += 1
         try:
+            # El engine necesita la misma clave para cifrar lo de kafka, se la mandamos al conectarse
+            # y cada vez que cambie (nueva autenticacion o revocada, entonces va vacia)
+            if clave_pendiente or CLAVE != clave_engine:
+                enviar(engine, "CLAVE#" + (CLAVE or ""))
+                clave_engine = CLAVE
+                clave_pendiente = False
             # Le mandamos tambien el numero para que el engine lleve la misma cuenta
             enviar(engine, "SALUD#" + str(latidos))
             respuesta = recibir(engine)
