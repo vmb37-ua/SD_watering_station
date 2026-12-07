@@ -1,5 +1,9 @@
-import socket,sys,time
+import socket,sys,time,os,json,ssl,urllib.request,urllib.error
+from cryptography.fernet import Fernet
 
+# Direccion del registry y su certificado (si es autofirmado), se rellenan en el main
+REGISTRY = ""
+CA = None
 
 STX = b'\x02'
 ETX = b'\x03'
@@ -50,6 +54,79 @@ def recibir(sock):
         if not trozo:
             raise ConnectionError("han cerrado la conexion")
         buffer += trozo
+
+# ---- Registry ----
+# La credencial nos la da el registry al darnos de alta y la guardamos en un fichero,
+# asi si se reinicia el monitor no hay que volver a darse de alta
+
+def fichero_credencial(id_ws):
+    return "credencial_" + id_ws + ".txt"
+
+def leer_credencial(id_ws):
+    if not os.path.exists(fichero_credencial(id_ws)):
+        return None
+    with open(fichero_credencial(id_ws)) as f:
+        return f.read().strip()
+
+def guardar_credencial(id_ws, credencial):
+    with open(fichero_credencial(id_ws), "w") as f:
+        f.write(credencial)
+
+def borrar_credencial(id_ws):
+    if os.path.exists(fichero_credencial(id_ws)):
+        os.remove(fichero_credencial(id_ws))
+
+def crear_token(id_ws, credencial):
+    # La credencial no se manda nunca, se manda el id cifrado con ella
+    # Fernet mete la hora dentro, asi que el registry lo rechaza a los 60 segundos
+    return Fernet(credencial.encode()).encrypt(id_ws.encode()).decode()
+
+def peticion_registry(metodo, ruta, cuerpo=None, token=None):
+    # Devuelve (codigo, json de la respuesta). Codigo 0 si el registry no responde
+    datos = None
+    if cuerpo is not None:
+        datos = json.dumps(cuerpo).encode()
+    peticion = urllib.request.Request(REGISTRY + ruta, data=datos, method=metodo)
+    peticion.add_header("Content-Type", "application/json")
+    if token is not None:
+        peticion.add_header("Authorization", "Bearer " + token)
+    # Con el certificado del registry comprobamos que hablamos con el de verdad (HTTPS)
+    contexto = ssl.create_default_context(cafile=CA)
+    try:
+        with urllib.request.urlopen(peticion, timeout=5, context=contexto) as r:
+            return r.status, json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        # 4xx o 5xx, el registry contesta pero no le ha gustado
+        return e.code, json.loads(e.read().decode() or "{}")
+    except (OSError, ValueError) as e:
+        print("WM_Registry no responde:", e)
+        return 0, {}
+
+def alta_registry(id_ws, ubicacion):
+    codigo, resp = peticion_registry("PUT", "/api/ws/" + id_ws, {"ubicacion": ubicacion})
+    if codigo == 201:
+        guardar_credencial(id_ws, resp["credencial"])
+        print("Alta hecha en el registry, credencial guardada")
+        return True
+    if codigo != 0:
+        print("El registry no me da de alta:", resp.get("error"))
+    return False
+
+def baja_registry(id_ws):
+    credencial = leer_credencial(id_ws)
+    if credencial is None:
+        print("No tengo credencial, no estoy dado de alta")
+        return False
+    codigo, resp = peticion_registry("DELETE", "/api/ws/" + id_ws, token=crear_token(id_ws, credencial))
+    if codigo == 200:
+        borrar_credencial(id_ws)
+        print("Baja hecha en el registry")
+        return True
+    if codigo != 0:
+        print("El registry no me da de baja:", resp.get("error"))
+    return False
+
+# ---- Central ----
 
 def conectar_central(ip, puerto, id_ws, ubicacion):
     # Una sola conexion que se queda abierta: saludo, REG y AUTH
