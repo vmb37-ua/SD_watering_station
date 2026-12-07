@@ -1,2 +1,3 @@
 1.1 Ayudame a establecer rutas de api correctas en central
 1.2 Pon un buen formato del código de api_central, sin añadir comentarios
+1.3 Ayudame con la librería Fernet, firmas de funciones y returns
