@@ -24,6 +24,7 @@ riego = None # Los datos del riego que hay en marcha, si no se esta regando vale
 bloqueada = False # Si la central bloquea la estacion no se puede regar
 clave = None # La clave de cifrado con la central, nos la pasa el monitor cuando se autentica
 kafka_listo = False # Si ya estamos escuchando las ordenes de la central
+clima = False # Si hay alerta del tiempo (lluvia, helada...) no se empiezan riegos nuevos
 
 def construir_trama(datos):
     lrc = 0
@@ -96,7 +97,7 @@ def al_asignar(consumer, particiones):
 
 def escuchar_central():
     # Va en otro hilo, se queda leyendo las ordenes que manda la central por kafka
-    global productor, bloqueada
+    global productor, bloqueada, clima
     productor = Producer({"bootstrap.servers": dir_kafka})
     # Cada engine tiene su grupo, si estuvieran en el mismo las ordenes solo le llegarian a uno
     grupo = f"engine-{id_ws}-{int(time.time())}"
@@ -143,8 +144,13 @@ def escuchar_central():
             bloqueada = False
             pintar_menu()
         elif orden["type"] == "STATE":
-            # La central nos dice si estabamos bloqueados, por ejemplo al arrancar
+            # La central nos dice si estabamos bloqueados y si hay alerta del tiempo
+            antes = (bloqueada, clima)
             bloqueada = bool(orden.get("blocked"))
+            clima = bool(orden.get("weather"))
+            # El riego que ya va sigue hasta el final, solo no se empiezan otros
+            if antes != (bloqueada, clima):
+                pintar_menu()
 
 def empezar_riego(orden):
     global riego
@@ -157,6 +163,10 @@ def empezar_riego(orden):
     if ko:
         print("Riego rechazado, hay una fuga")
         enviar_kafka(T_EVENTS, {"type": "REJECTED", "request_id": peticion, "reason": "Fuga detectada en la estacion"})
+        return
+    if clima:
+        print("Riego rechazado, hay alerta del tiempo")
+        enviar_kafka(T_EVENTS, {"type": "REJECTED", "request_id": peticion, "reason": "Alerta climatica"})
         return
     if riego is not None:
         print("Riego rechazado, ya estamos regando")
@@ -228,6 +238,8 @@ def estado():
         return "FUGA"
     if riego is not None:
         return "REGANDO"
+    if clima:
+        return "ALERTA CLIMA"
     return "DISPONIBLE"
 
 def pintar_menu():
