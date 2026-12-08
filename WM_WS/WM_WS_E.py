@@ -1,6 +1,6 @@
 import socket, sys, threading, time, os, json, random
 from confluent_kafka import Producer, Consumer
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 
 STX = b'\x02'
 ETX = b'\x03'
@@ -109,9 +109,23 @@ def escuchar_central():
         if msg.error():
             print("Error de kafka:", msg.error())
             continue
-        orden = json.loads(msg.value())
+        try:
+            sobre = json.loads(msg.value())
+        except ValueError:
+            print("Mensaje de kafka que no es json, lo ignoro")
+            continue
         # Las ordenes de todas las estaciones van por el mismo topic, solo nos interesan las nuestras
-        if orden.get("ws_id") != id_ws:
+        if sobre.get("ws_id") != id_ws:
+            continue
+        # Solo hacemos caso a lo que venga cifrado con nuestra clave, si alguien lo cambia por el camino no se descifra
+        c = clave
+        if c is None:
+            print("Orden ignorada, no tengo clave para leerla")
+            continue
+        try:
+            orden = json.loads(c.decrypt(sobre["data"].encode()))
+        except (InvalidToken, KeyError, ValueError):
+            print("Orden ignorada, no viene cifrada con nuestra clave")
             continue
         print("Orden de la central:", orden["type"])
         if orden["type"] == "START":
