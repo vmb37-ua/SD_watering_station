@@ -1,5 +1,6 @@
 import socket, sys, threading, time, os, json, random
 from confluent_kafka import Producer, Consumer
+from cryptography.fernet import Fernet
 
 STX = b'\x02'
 ETX = b'\x03'
@@ -21,6 +22,7 @@ dir_kafka = None
 productor = None # El productor de kafka, se crea cuando ya sabemos que estacion somos
 riego = None # Los datos del riego que hay en marcha, si no se esta regando vale None
 bloqueada = False # Si la central bloquea la estacion no se puede regar
+clave = None # La clave de cifrado con la central, nos la pasa el monitor cuando se autentica
 
 def construir_trama(datos):
     lrc = 0
@@ -189,6 +191,8 @@ def estado():
     # Devuelve en que estado esta la estacion para sacarlo en el menu
     if not hay_monitor:
         return "SIN MONITOR"
+    if clave is None:
+        return "SIN CLAVE"
     if bloqueada:
         return "BLOQUEADA"
     if ko:
@@ -241,7 +245,7 @@ def menu():
             print("Opcion no valida")
 
 def main():
-    global id_ws, ubicacion, hay_monitor, dir_kafka
+    global id_ws, ubicacion, hay_monitor, dir_kafka, clave
     # WM_WS_E.py <ip_kafka:puerto> <ip_monitor:puerto>
     if len(sys.argv) != 3:
         print("Uso: python WM_WS_E.py <ip_kafka:puerto> <ip_monitor:puerto>")
@@ -288,6 +292,18 @@ def main():
                         if primera_vez:
                             threading.Thread(target=escuchar_central, daemon=True).start()
                             threading.Thread(target=regar, daemon=True).start()
+                    elif mensaje.startswith("CLAVE"):
+                        # CLAVE#<clave>, viene vacia si la central nos la ha revocado
+                        valor = mensaje.split("#", 1)[1]
+                        if valor:
+                            clave = Fernet(valor.encode())
+                            print("Clave nueva del monitor")
+                        else:
+                            # Sin clave no podemos hablar con la central, asi que cerramos la valvula
+                            parar_riego("SIN_CLAVE")
+                            clave = None
+                            print("Sin clave, esperando a que el monitor se autentique")
+                        pintar_menu()
         except OSError:
             hay_monitor = False
             print("No hay monitor, lo intento otra vez")
