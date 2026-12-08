@@ -4,3 +4,7 @@
 1.4 Creame la nueva página de front en WM_Front con las especificaciones del enunciado
 1.5 Ayudame a detectar los bugs y errores de coordinador.py
 1.6 Ayudame a hacer llegar la ip de FO a central de forma sencilla
+2.1 Revisa el registry con el alta y la baja de las estaciones y como las guardo en sqlite
+2.2 Explicame como crear un certificado autofirmado para que el registry vaya por https
+2.3 Revisa como hago el token con Fernet en el monitor y dime si la central de victor lo va a aceptar
+2.4 Ayudame a poner el menu del monitor en un hilo sin que se paren los latidos
