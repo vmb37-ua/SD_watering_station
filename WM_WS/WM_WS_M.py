@@ -1,4 +1,4 @@
-import socket,sys,time,os,json,ssl,urllib.request,urllib.error
+import socket,sys,time,os,json,ssl,threading,urllib.request,urllib.error
 from cryptography.fernet import Fernet, InvalidToken
 
 # Direccion del registry y su certificado (si es autofirmado), se rellenan en el main
@@ -8,6 +8,8 @@ CA = None
 CLAVE = None
 # True si la central nos ha revocado la clave, entonces no se reconecta solo
 REVOCADA = False
+# El menu lo pone a True para que el bucle del main cierre la conexion con la central y se autentique otra vez
+RECONECTAR = False
 
 STX = b'\x02'
 ETX = b'\x03'
@@ -210,7 +212,47 @@ def abrir_servidor(puerto):
     print("Esperando al engine en el puerto", puerto)
     return servidor
 
+# ---- Menu ----
+# Va en otro hilo para que el input no pare los latidos. El menu no toca el socket de la central,
+# solo cambia RECONECTAR y el bucle del main es el que se vuelve a conectar
+
+def menu(id_ws, ubicacion):
+    global REVOCADA, RECONECTAR
+    while True:
+        print("\n--- MENU", id_ws, "---")
+        print("1. Alta en el registry")
+        print("2. Baja en el registry")
+        print("3. Volver a autenticarse en la central")
+        print("4. Ver estado")
+        try:
+            opcion = input().strip()
+        except EOFError:
+            # No hay teclado (docker sin -it), el monitor sigue pero sin menu
+            print("Sin teclado, el menu no funciona")
+            return
+        if opcion == "1":
+            if alta_registry(id_ws, ubicacion):
+                REVOCADA = False
+                RECONECTAR = True
+        elif opcion == "2":
+            if baja_registry(id_ws):
+                # Sin credencial ya no nos podemos autenticar, asi que cortamos con la central
+                RECONECTAR = True
+        elif opcion == "3":
+            if leer_credencial(id_ws) is None:
+                print("Primero hay que darse de alta en el registry")
+            else:
+                REVOCADA = False
+                RECONECTAR = True
+        elif opcion == "4":
+            print("Dado de alta en el registry:", leer_credencial(id_ws) is not None)
+            print("Autenticado en la central:", CLAVE is not None)
+            print("Clave revocada:", REVOCADA)
+        else:
+            print("Opcion no valida")
+
 def main():
+    global RECONECTAR, CLAVE
     # WM_WS_M.py <puerto_engine> <ip_central:puerto> <id_ws> <ubicacion>
     if len(sys.argv) != 4 and len(sys.argv) != 5:
         print("Uso: python WM_WS_M.py <puerto_engine> <ip_central:puerto> <id_ws> <ubicacion>")
@@ -236,6 +278,8 @@ def main():
     central = conectar_central(ip_central, puerto_central, id_ws, ubicacion)
 
     servidor = abrir_servidor(puerto_engine)
+    # daemon para que al cerrar el monitor no se quede el hilo esperando al input
+    threading.Thread(target=menu, args=(id_ws, ubicacion), daemon=True).start()
     engine = None # El socket del engine, None si todavia no se ha conectado
     clave_engine = None # La ultima clave que le hemos mandado al engine
     clave_pendiente = True # Para mandarsela al engine nada mas conectarse
@@ -247,11 +291,21 @@ def main():
             central = None#no hya conexion con central
     latidos = 0
     vueltas = 0
+    ultima_respuesta = ""
     while True:
         vueltas += 1
 
+        # Desde el menu nos piden cerrar con la central (reautenticar, alta o baja)
+        if RECONECTAR:
+            RECONECTAR = False
+            if central is not None:
+                central.close()
+                central = None
+            CLAVE = None
+
         # Si se ha caido la central intentamos conectar otra vez, menos si nos han revocado la clave
-        if central is None and not REVOCADA:
+        # o no estamos dados de alta (si no estaria todo el rato sacando el aviso)
+        if central is None and not REVOCADA and leer_credencial(id_ws) is not None:
             central = conectar_central(ip_central, puerto_central, id_ws, ubicacion)
             if central is not None and averia:
                 # La central se olvida de la averia al volver a autenticarnos, hay que repetirsela
@@ -290,7 +344,10 @@ def main():
         except OSError:
             # No contesta o ha cerrado la conexion
             respuesta = "SIN_RESPUESTA"
-        print("Latido", latidos, respuesta)
+        # Solo lo sacamos cuando cambia, si no el menu se pierde entre tantas lineas
+        if respuesta != ultima_respuesta:
+            print("Latido", latidos, respuesta)
+            ultima_respuesta = respuesta
 
         if respuesta != "OK" and not averia:
             averia = True
