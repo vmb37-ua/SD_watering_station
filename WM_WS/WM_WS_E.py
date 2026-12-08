@@ -23,6 +23,7 @@ productor = None # El productor de kafka, se crea cuando ya sabemos que estacion
 riego = None # Los datos del riego que hay en marcha, si no se esta regando vale None
 bloqueada = False # Si la central bloquea la estacion no se puede regar
 clave = None # La clave de cifrado con la central, nos la pasa el monitor cuando se autentica
+kafka_listo = False # Si ya estamos escuchando las ordenes de la central
 
 def construir_trama(datos):
     lrc = 0
@@ -66,18 +67,32 @@ def recibir(sock):
 def enviar_kafka(topic, mensaje):
     # A todos los mensajes les ponemos el id de la estacion y van en json, como los de la central
     mensaje["ws_id"] = id_ws
-    productor.produce(topic, json.dumps(mensaje).encode())
+    c = clave
+    if c is None:
+        print("No tengo clave, no le puedo mandar nada a la central")
+        return
+    # El json va cifrado con nuestra clave, fuera solo va el id para que la central sepa que clave usar
+    datos = c.encrypt(json.dumps(mensaje).encode()).decode()
+    productor.produce(topic, json.dumps({"ws_id": id_ws, "data": datos}).encode())
     productor.poll(0)
 
+def anunciar():
+    # El ONLINE solo se puede mandar si ya estamos en kafka y tenemos clave, si no la central no lo entiende
+    if kafka_listo and clave is not None:
+        enviar_kafka(T_EVENTS, {"type": "ONLINE"})
+        print("ONLINE mandado a la central")
+
 def al_asignar(consumer, particiones):
+    global kafka_listo
     #nos colocamos al final del topic para no leer ordenes viejas
     for p in particiones:
         #pregunta a Kafka por los límites de la partición, si trada mas de 10 fuera
         p.offset = consumer.get_watermark_offsets(p, timeout=10)[1]
     consumer.assign(particiones)
     # Ahora que ya estamos escuchando avisamos a la central de que la estacion esta conectada
-    enviar_kafka(T_EVENTS, {"type": "ONLINE"})
-    print("Conectado a kafka, ONLINE mandado a la central")
+    kafka_listo = True
+    print("Conectado a kafka")
+    anunciar()
 
 def escuchar_central():
     # Va en otro hilo, se queda leyendo las ordenes que manda la central por kafka
@@ -298,6 +313,7 @@ def main():
                         if valor:
                             clave = Fernet(valor.encode())
                             print("Clave nueva del monitor")
+                            anunciar()
                         else:
                             # Sin clave no podemos hablar con la central, asi que cerramos la valvula
                             parar_riego("SIN_CLAVE")
