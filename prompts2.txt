@@ -1,0 +1,4 @@
+2.1 Revisa el registry con el alta y la baja de las estaciones y como las guardo en sqlite
+2.2 Explicame como crear un certificado autofirmado para que el registry vaya por https
+2.3 Revisa como hago el token con Fernet en el monitor y dime si la central de victor lo va a aceptar
+2.4 Ayudame a poner el menu del monitor en un hilo sin que se paren los latidos
