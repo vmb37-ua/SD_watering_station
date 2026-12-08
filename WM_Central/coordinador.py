@@ -273,9 +273,9 @@ class Coordinador:
     def riegos_en_curso(self):
             lista = []
             for e in list(self.estado.estaciones.values()):
-                s = e.sesion
-                if s:
-                    lista.append({"ws_id": e.id, "request_id": s["request_id"], "operador": s["operator_id"], "estado": s["estado"], "duracion": s["duracion"], "transcurrido": s["transcurrido"], "caudal": s["caudal"], "volumen": s["volumen"]})
+                sesion = e.sesion
+                if sesion:
+                    lista.append({"ws_id": e.id, "request_id": s["request_id"], "operador": sesion["operator_id"], "estado": sesion["estado"], "duracion": sesion["duracion"], "transcurrido": sesion["transcurrido"], "caudal": sesion["caudal"], "volumen": seson["volumen"]})
             return lista
 
     def orden(self, accion, destino, duracion=30):
