@@ -1,7 +1,7 @@
 import socket,sys,time,os,json,ssl,threading,urllib.request,urllib.error
 from cryptography.fernet import Fernet, InvalidToken
 
-# Direccion del registry y su certificado (si es autofirmado), se rellenan en el main
+# Direccion del registry y su certificado (si es autofirmado, con --ca), se rellenan en el main
 REGISTRY = ""
 CA = None
 # Clave simetrica que nos da la central al autenticarnos, None si no tenemos
@@ -252,27 +252,46 @@ def menu(id_ws, ubicacion):
             print("Opcion no valida")
 
 def main():
-    global RECONECTAR, CLAVE
-    # WM_WS_M.py <puerto_engine> <ip_central:puerto> <id_ws> <ubicacion>
-    if len(sys.argv) != 4 and len(sys.argv) != 5:
-        print("Uso: python WM_WS_M.py <puerto_engine> <ip_central:puerto> <id_ws> <ubicacion>")
+    global RECONECTAR, CLAVE, REGISTRY, CA
+    # WM_WS_M.py <puerto_engine> <ip_central:puerto> <url_registry> <id_ws> [ubicacion] [--ca certificado]
+    uso = "Uso: python WM_WS_M.py <puerto_engine> <ip_central:puerto> <https://registry> <id_ws> [ubicacion] [--ca registry.crt]"
+    args = sys.argv[1:]
+    # El --ca puede ir en cualquier sitio, lo quitamos de la lista para que no lie al resto
+    if "--ca" in args:
+        i = args.index("--ca")
+        if i + 1 >= len(args):
+            print("Falta el fichero del certificado despues de --ca")
+            sys.exit(1)
+        CA = args[i + 1]
+        del args[i:i + 2]
+        if not os.path.exists(CA):
+            print("No existe el certificado", CA)
+            sys.exit(1)
+    if len(args) != 4 and len(args) != 5:
+        print(uso)
         sys.exit(1)
 
-    puerto_engine = int(sys.argv[1])
-    dir_central = (sys.argv[2]).split(":")
+    puerto_engine = int(args[0])
+    dir_central = args[1].split(":")
     ip_central = dir_central[0]
     puerto_central = int(dir_central[1])
-    id_ws = sys.argv[3]
-    # La ubicacion la pide el REG de la central, si no la pasan ponemos una cualquiera
+    # Quitamos la / del final para que no salga // al juntar las rutas
+    REGISTRY = args[2].rstrip("/")
+    # La credencial viaja por aqui, asi que solo dejamos HTTPS
+    if not REGISTRY.startswith("https://"):
+        print("La direccion del registry tiene que empezar por https://")
+        sys.exit(1)
+    id_ws = args[3]
+    # La ubicacion se manda al darse de alta en el registry, si no la pasan ponemos una cualquiera
     ubicacion = "Sin ubicacion"
-    if len(sys.argv) == 5:
-        ubicacion = sys.argv[4]
+    if len(args) == 5:
+        ubicacion = args[4]
     # El # separa los campos de los mensajes, si va en el id o la ubicacion la central lo corta
     if "#" in id_ws or "#" in ubicacion:
         print("El id y la ubicacion no pueden llevar #, es el separador de los mensajes")
         sys.exit(1)
 
-    print(f"Monitor {id_ws} --> central {ip_central}:{puerto_central}, engine en {puerto_engine}")
+    print(f"Monitor {id_ws} --> central {ip_central}:{puerto_central}, registry {REGISTRY}, engine en {puerto_engine}")
 
     # Si la central no esta no nos cerramos, el bucle de mas abajo lo vuelve a intentar
     central = conectar_central(ip_central, puerto_central, id_ws, ubicacion)

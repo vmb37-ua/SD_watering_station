@@ -2,7 +2,7 @@ services:
   monitor:
     build: .
     image: wm_ws
-    command: python -u WM_WS_M.py 6000 ${CENTRAL:-caboose.proxy.rlwy.net:56851} ${WS_ID:-WS1} "${UBICACION:-Sin ubicacion}"
+    command: python -u WM_WS_M.py 6000 ${CENTRAL:-caboose.proxy.rlwy.net:56851} ${REGISTRY:-https://wm-registry.up.railway.app} ${WS_ID:-WS1} "${UBICACION:-Sin ubicacion}" ${REGISTRY_CA_ARG:-}
 
   engine:
     build: .
