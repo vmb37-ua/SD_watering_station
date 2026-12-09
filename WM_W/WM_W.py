@@ -8,6 +8,7 @@
 import json
 import os
 import sys
+import threading
 import time
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -69,10 +70,14 @@ def consultar_clima(ciudad, pais, api_key):
 
 
 def avisar_central(url_central, id_ws, parte, clave_central):
-    # PUT /api/clima/<id_ws> con el parte. Devuelve True si la central lo ha cogido
+    # PUT /api/clima/<id_ws> con el parte, o DELETE si parte es None (ya no se vigila esa WS)
+    # Devuelve True si la central lo ha cogido
     url = url_central.rstrip("/") + "/api/clima/" + quote(id_ws)
-    peticion = Request(url, data=json.dumps(parte).encode(), method="PUT")
-    peticion.add_header("Content-Type", "application/json")
+    if parte is None:
+        peticion = Request(url, method="DELETE")
+    else:
+        peticion = Request(url, data=json.dumps(parte).encode(), method="PUT")
+        peticion.add_header("Content-Type", "application/json")
     if clave_central:
         peticion.add_header("X-API-Key", clave_central)
     try:
@@ -86,9 +91,56 @@ def avisar_central(url_central, id_ws, parte, clave_central):
     return False
 
 
-def menu():
-    # TODO: opcion para cambiar la ciudad de una WS sin reiniciar
-    pass
+def guardar_ciudades(ciudades):
+    # Se escribe en otro fichero y luego se cambia de nombre, asi el main nunca lee uno a medias
+    with open(FICHERO_CIUDADES + ".tmp", "w", encoding="utf-8") as f:
+        f.write("# <ID_WS>,<ciudad>,<pais>  (se puede cambiar con WM_W en marcha)\n")
+        for id_ws, (ciudad, pais) in ciudades.items():
+            f.write(f"{id_ws},{ciudad},{pais}\n")
+    os.replace(FICHERO_CIUDADES + ".tmp", FICHERO_CIUDADES)
+
+
+def menu(api_key):
+    # Va en un hilo aparte. Solo toca el fichero, el main lo vuelve a leer en la siguiente vuelta
+    while True:
+        print("\n--- MENU WM_W ---")
+        print("1. Poner o cambiar la ciudad de una WS")
+        print("2. Dejar de vigilar una WS")
+        print("3. Ver ciudades")
+        try:
+            opcion = input().strip()
+        except EOFError:
+            # Sin teclado (docker sin -it) se puede seguir cambiando ciudades.txt a mano
+            print("Sin teclado, el menu no funciona (se puede editar ciudades.txt)")
+            return
+        ciudades = leer_ciudades()
+        if opcion == "1":
+            id_ws = input("ID de la WS: ").strip()
+            ciudad = input("Ciudad: ").strip()
+            pais = input("Codigo del pais (ES, FR...): ").strip().upper()
+            if not id_ws or not ciudad or not pais or "," in id_ws + ciudad + pais:
+                print("Datos mal (sin comas y sin dejar nada vacio)")
+                continue
+            # antes de guardarla miramos que OpenWeather la conozca
+            if consultar_clima(ciudad, pais, api_key) is None:
+                print("No se ha cambiado nada")
+                continue
+            ciudades[id_ws] = (ciudad, pais)
+            guardar_ciudades(ciudades)
+            print(f"{id_ws} -> {ciudad} ({pais}) guardado")
+        elif opcion == "2":
+            id_ws = input("ID de la WS: ").strip()
+            if id_ws not in ciudades:
+                print("Esa WS no se esta vigilando")
+                continue
+            del ciudades[id_ws]
+            guardar_ciudades(ciudades)
+            print(f"{id_ws} quitada")
+        elif opcion == "3":
+            for id_ws, (ciudad, pais) in ciudades.items():
+                print(f"  {id_ws} -> {ciudad} ({pais})")
+        else:
+            print("Opcion no valida")
 
 
 def main():
@@ -102,6 +154,7 @@ def main():
         sys.exit(1)
     # clave para que la central sepa que somos WM_W (la misma que WEATHER_API_KEY de la central)
     clave_central = os.environ.get("WEATHER_API_KEY", "")
+    threading.Thread(target=menu, args=(api_key,), daemon=True).start()
     antes = {}
     avisado = {}  # id_ws -> (ciudad, alerta) de lo ultimo que se le dijo a la central
     while True:
@@ -112,6 +165,11 @@ def main():
             for id_ws, (ciudad, pais) in ciudades.items():
                 print(f"  {id_ws} -> {ciudad} ({pais})")
             antes = ciudades
+        # las WS que ya no estan en el fichero: se le dice a la central para que quite su alerta
+        for id_ws in list(avisado):
+            if id_ws not in ciudades and avisar_central(url_central, id_ws, None, clave_central):
+                del avisado[id_ws]
+                print(f"{id_ws} ya no se vigila, avisada la central")
         for id_ws, (ciudad, pais) in ciudades.items():
             parte = consultar_clima(ciudad, pais, api_key)
             if not parte:
