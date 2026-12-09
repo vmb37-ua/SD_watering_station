@@ -17,6 +17,8 @@ from urllib.error import HTTPError, URLError
 FICHERO_CIUDADES = "ciudades.txt"
 URL_OPENWEATHER = "https://api.openweathermap.org/data/2.5/weather"
 CADA_SEGUNDOS = 4
+# aunque no cambie nada se repite el parte cada minuto, por si la central se ha reiniciado y lo ha perdido
+REPETIR_SEGUNDOS = 60
 lineas_malas = set()  # para no avisar de la misma linea cada 4 s
 
 
@@ -156,7 +158,7 @@ def main():
     clave_central = os.environ.get("WEATHER_API_KEY", "")
     threading.Thread(target=menu, args=(api_key,), daemon=True).start()
     antes = {}
-    avisado = {}  # id_ws -> (ciudad, alerta) de lo ultimo que se le dijo a la central
+    avisado = {}  # id_ws -> (ciudad, alerta, cuando) de lo ultimo que se le dijo a la central
     while True:
         ciudades = leer_ciudades()
         # solo lo enseño si ha cambiado algo, si no cada 4 s llena la pantalla
@@ -174,11 +176,15 @@ def main():
             parte = consultar_clima(ciudad, pais, api_key)
             if not parte:
                 continue
-            # solo se avisa si cambia la alerta (o la ciudad), no cada 4 s
-            if avisado.get(id_ws) == (ciudad, parte["alerta"]):
+            # solo se avisa si cambia la alerta (o la ciudad) o ha pasado un minuto, no cada 4 s
+            ultimo = avisado.get(id_ws)
+            if ultimo and ultimo[:2] == (ciudad, parte["alerta"]) and time.time() - ultimo[2] < REPETIR_SEGUNDOS:
                 continue
+            repetido = ultimo is not None and ultimo[:2] == (ciudad, parte["alerta"])
             if avisar_central(url_central, id_ws, parte, clave_central):
-                avisado[id_ws] = (ciudad, parte["alerta"])
+                avisado[id_ws] = (ciudad, parte["alerta"], time.time())
+                if repetido:
+                    continue  # lo mismo de antes, no hace falta sacarlo por pantalla
                 if parte["alerta"]:
                     print(f"ALERTA en {id_ws} ({ciudad}): {parte['motivo']}")
                 else:
