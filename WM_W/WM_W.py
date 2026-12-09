@@ -10,7 +10,7 @@ import os
 import sys
 import time
 from urllib.parse import quote
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
 FICHERO_CIUDADES = "ciudades.txt"
@@ -68,9 +68,22 @@ def consultar_clima(ciudad, pais, api_key):
             "alerta": motivo is not None, "motivo": motivo}
 
 
-def avisar_central(url_central, id_ws, alerta):
-    # TODO: PUT a API_Central con la alerta (o su cancelacion)
-    pass
+def avisar_central(url_central, id_ws, parte, clave_central):
+    # PUT /api/clima/<id_ws> con el parte. Devuelve True si la central lo ha cogido
+    url = url_central.rstrip("/") + "/api/clima/" + quote(id_ws)
+    peticion = Request(url, data=json.dumps(parte).encode(), method="PUT")
+    peticion.add_header("Content-Type", "application/json")
+    if clave_central:
+        peticion.add_header("X-API-Key", clave_central)
+    try:
+        with urlopen(peticion, timeout=3):
+            return True
+    except HTTPError as e:
+        # 401 = clave de WM_W mal, 404 = la central no conoce esa WS
+        print(f"La central da error {e.code} con {id_ws}: {e.read().decode(errors='replace')}")
+    except (URLError, OSError) as e:
+        print(f"No se puede hablar con la central: {e}")
+    return False
 
 
 def menu():
@@ -87,7 +100,10 @@ def main():
     if not api_key:
         print("Falta la variable OPENWEATHER_API_KEY")
         sys.exit(1)
+    # clave para que la central sepa que somos WM_W (la misma que WEATHER_API_KEY de la central)
+    clave_central = os.environ.get("WEATHER_API_KEY", "")
     antes = {}
+    avisado = {}  # id_ws -> (ciudad, alerta) de lo ultimo que se le dijo a la central
     while True:
         ciudades = leer_ciudades()
         # solo lo enseño si ha cambiado algo, si no cada 4 s llena la pantalla
@@ -98,9 +114,17 @@ def main():
             antes = ciudades
         for id_ws, (ciudad, pais) in ciudades.items():
             parte = consultar_clima(ciudad, pais, api_key)
-            if parte:
-                print(f"{id_ws} {ciudad}: {parte['temperatura']} grados, {parte['descripcion']}, alerta={parte['alerta']}")
-        # TODO: avisar a la central si cambia la alerta
+            if not parte:
+                continue
+            # solo se avisa si cambia la alerta (o la ciudad), no cada 4 s
+            if avisado.get(id_ws) == (ciudad, parte["alerta"]):
+                continue
+            if avisar_central(url_central, id_ws, parte, clave_central):
+                avisado[id_ws] = (ciudad, parte["alerta"])
+                if parte["alerta"]:
+                    print(f"ALERTA en {id_ws} ({ciudad}): {parte['motivo']}")
+                else:
+                    print(f"{id_ws} ({ciudad}): buen tiempo, {parte['temperatura']} grados")
         time.sleep(CADA_SEGUNDOS)
 
 
