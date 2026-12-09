@@ -5,22 +5,67 @@
 # Uso: python WM_W.py <url_api_central>
 # La API key de OpenWeather va en la variable OPENWEATHER_API_KEY
 
+import json
 import os
 import sys
 import time
+from urllib.parse import quote
+from urllib.request import urlopen
+from urllib.error import HTTPError, URLError
 
 FICHERO_CIUDADES = "ciudades.txt"
+URL_OPENWEATHER = "https://api.openweathermap.org/data/2.5/weather"
 CADA_SEGUNDOS = 4
+lineas_malas = set()  # para no avisar de la misma linea cada 4 s
 
 
 def leer_ciudades():
-    # TODO: leer ciudades.txt -> {id_ws: ciudad}
-    return {}
+    # Devuelve {id_ws: (ciudad, pais)}. Se lee en cada vuelta para poder cambiarlo en caliente
+    ciudades = {}
+    try:
+        with open(FICHERO_CIUDADES, encoding="utf-8") as f:
+            for linea in f:
+                linea = linea.strip()
+                if not linea or linea.startswith("#"):
+                    continue
+                partes = [p.strip() for p in linea.split(",")]
+                if len(partes) != 3 or not all(partes):
+                    if linea not in lineas_malas:
+                        print(f"Linea mal en {FICHERO_CIUDADES}: {linea}")
+                        lineas_malas.add(linea)
+                    continue
+                ciudades[partes[0]] = (partes[1], partes[2])
+    except FileNotFoundError:
+        print(f"No existe {FICHERO_CIUDADES}")
+    return ciudades
 
 
-def consultar_clima(ciudad, api_key):
-    # TODO: pedir "Current weather data" y sacar main.temp y si llueve
-    pass
+def consultar_clima(ciudad, pais, api_key):
+    # Pide el tiempo actual a OpenWeather. Devuelve el parte o None si falla
+    url = URL_OPENWEATHER + "?q=" + quote(f"{ciudad},{pais}") + "&units=metric&lang=es&appid=" + api_key
+    try:
+        with urlopen(url, timeout=3) as r:
+            datos = json.loads(r.read())
+    except HTTPError as e:
+        # 401 = key mal (o aun sin activar), 404 = no existe la ciudad
+        print(f"OpenWeather da error {e.code} con {ciudad}")
+        return None
+    except (URLError, OSError, ValueError) as e:
+        print(f"No se puede hablar con OpenWeather: {e}")
+        return None
+
+    temperatura = datos["main"]["temp"]
+    tiempo = datos["weather"][0]
+    llueve = tiempo["main"] in ("Rain", "Drizzle", "Thunderstorm", "Snow")
+
+    motivo = None
+    if temperatura < 0:
+        motivo = f"Helada ({temperatura} grados)"
+    elif llueve:
+        motivo = f"Lluvia ({tiempo['description']})"
+
+    return {"ciudad": ciudad, "temperatura": temperatura, "descripcion": tiempo["description"],
+            "alerta": motivo is not None, "motivo": motivo}
 
 
 def avisar_central(url_central, id_ws, alerta):
@@ -39,9 +84,23 @@ def main():
         sys.exit(1)
     url_central = sys.argv[1]
     api_key = os.environ.get("OPENWEATHER_API_KEY", "")
+    if not api_key:
+        print("Falta la variable OPENWEATHER_API_KEY")
+        sys.exit(1)
+    antes = {}
     while True:
         ciudades = leer_ciudades()
-        # TODO: consultar cada ciudad y avisar si cambia la alerta
+        # solo lo enseño si ha cambiado algo, si no cada 4 s llena la pantalla
+        if ciudades != antes:
+            print("Ciudades vigiladas:")
+            for id_ws, (ciudad, pais) in ciudades.items():
+                print(f"  {id_ws} -> {ciudad} ({pais})")
+            antes = ciudades
+        for id_ws, (ciudad, pais) in ciudades.items():
+            parte = consultar_clima(ciudad, pais, api_key)
+            if parte:
+                print(f"{id_ws} {ciudad}: {parte['temperatura']} grados, {parte['descripcion']}, alerta={parte['alerta']}")
+        # TODO: avisar a la central si cambia la alerta
         time.sleep(CADA_SEGUNDOS)
 
 
