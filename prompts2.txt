@@ -2,3 +2,6 @@
 2.2 Explicame como crear un certificado autofirmado para que el registry vaya por https
 2.3 Revisa como hago el token con Fernet en el monitor y dime si la central de victor lo va a aceptar
 2.4 Ayudame a poner el menu del monitor en un hilo sin que se paren los latidos
+2.5 Como le pregunto a OpenWeather el tiempo de una ciudad con urllib y que pasa si la key esta mal
+2.6 Ayudame a mandar el aviso a la api de la central con PUT y DELETE y la cabecera de la clave
+2.7 Explicame como hacer el docker-compose de WM_W para poder cambiar ciudades.txt desde fuera
