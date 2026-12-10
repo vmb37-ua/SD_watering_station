@@ -11,3 +11,4 @@ WM_WS/certs/
 *.key
 *.pem
 node_modules/
+*.tmp

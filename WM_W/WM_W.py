@@ -2,8 +2,9 @@
 # Cada 4 segundos mira el tiempo de la ciudad de cada WS en OpenWeather.
 # Si hace menos de 0 grados o llueve avisa a la central por API_Central,
 # y cuando vuelve el buen tiempo avisa de que se acabo la alerta.
-# Uso: python WM_W.py <url_api_central>
+# Uso: python WM_W.py <url_api_central> [fichero_ciudades]
 # La API key de OpenWeather va en la variable OPENWEATHER_API_KEY
+# y la clave para la central en WEATHER_API_KEY (las dos en el .env)
 
 import json
 import os
@@ -146,16 +147,25 @@ def menu(api_key):
 
 
 def main():
+    global FICHERO_CIUDADES
     if len(sys.argv) < 2:
-        print("Uso: python WM_W.py <url_api_central>")
+        print("Uso: python WM_W.py <url_api_central> [fichero_ciudades]")
         sys.exit(1)
     url_central = sys.argv[1]
+    if not url_central.startswith(("http://", "https://")):
+        url_central = "http://" + url_central
+    # en docker el fichero va en una carpeta compartida para poder cambiarlo desde fuera
+    if len(sys.argv) > 2:
+        FICHERO_CIUDADES = sys.argv[2]
     api_key = os.environ.get("OPENWEATHER_API_KEY", "")
     if not api_key:
         print("Falta la variable OPENWEATHER_API_KEY")
         sys.exit(1)
     # clave para que la central sepa que somos WM_W (la misma que WEATHER_API_KEY de la central)
     clave_central = os.environ.get("WEATHER_API_KEY", "")
+    if not clave_central:
+        print("Ojo: sin WEATHER_API_KEY la central no va a aceptar los partes")
+    print(f"Central: {url_central}  Fichero: {FICHERO_CIUDADES}")
     threading.Thread(target=menu, args=(api_key,), daemon=True).start()
     antes = {}
     avisado = {}  # id_ws -> (ciudad, alerta, cuando) de lo ultimo que se le dijo a la central
