@@ -1,0 +1,14 @@
+services:
+  weather:
+    build: .
+    image: wm_w
+    # las dos claves (OpenWeather y la de la central) van en el .env, que no se sube
+    env_file: .env
+    # el Dockerfile ya arranca WM_W.py, aqui solo van los argumentos
+    command: ${CENTRAL_API:-https://wm-central-production.up.railway.app} /datos/ciudades.txt
+    # se comparte la carpeta para poder cambiar ciudades.txt desde fuera sin reiniciar
+    volumes:
+      - ./:/datos
+    # Hace falta para poder escribir en el menu
+    stdin_open: true
+    tty: true
