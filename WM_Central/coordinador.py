@@ -275,7 +275,7 @@ class Coordinador:
             for e in list(self.estado.estaciones.values()):
                 sesion = e.sesion
                 if sesion:
-                    lista.append({"ws_id": e.id, "request_id": s["request_id"], "operador": sesion["operator_id"], "estado": sesion["estado"], "duracion": sesion["duracion"], "transcurrido": sesion["transcurrido"], "caudal": sesion["caudal"], "volumen": seson["volumen"]})
+                    lista.append({"ws_id": e.id, "request_id": s["request_id"], "operador": sesion["operator_id"], "estado": sesion["estado"], "duracion": sesion["duracion"], "transcurrido": sesion["transcurrido"], "caudal": sesion["caudal"], "volumen": sesion["volumen"]})
             return lista
 
     def orden(self, accion, destino, duracion=30):
