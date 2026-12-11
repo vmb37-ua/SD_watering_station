@@ -1,3 +1,5 @@
 *.db
 __pycache__/
 .env
+credenciales/
+credencial_*.txt
