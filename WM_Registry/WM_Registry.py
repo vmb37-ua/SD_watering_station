@@ -1,7 +1,5 @@
 # WM_Registry - Release 2
 # API REST para dar de alta / baja las WS. Va por HTTPS.
-# Uso: python WM_Registry.py <puerto> [--db registry.db]
-#
 # Uso: python WM_Registry.py <puerto> [--db registry.db] [--cert registry.crt --key registry.key]
 #
 # Rutas:

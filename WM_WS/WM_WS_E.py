@@ -261,7 +261,12 @@ def menu():
         time.sleep(1)
     while True:
         pintar_menu()
-        opcion = input()
+        try:
+            opcion = input()
+        except EOFError:
+            # Sin teclado (docker sin -it) el engine sigue pero sin menu, igual que el monitor
+            print("Sin teclado, el menu no funciona")
+            return
         if opcion == "k":
             ko = not ko
             if ko:

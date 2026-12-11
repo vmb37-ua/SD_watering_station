@@ -55,7 +55,7 @@ def recibir(sock):
             sock.sendall(NACK)
             buffer = b''
         # recv espera hasta que llegue algo
-        trozo = sock.recv(1024)#leer massssssssssssssssss
+        trozo = sock.recv(1024)
         # Si el otro cierra bien llega un FIN de TCP y recv devuelve vacio, asi sabemos que ha cerrado
         if not trozo:
             raise ConnectionError("han cerrado la conexion")
@@ -63,10 +63,12 @@ def recibir(sock):
 
 # ---- Registry ----
 # La credencial nos la da el registry al darnos de alta y la guardamos en un fichero,
-# asi si se reinicia el monitor no hay que volver a darse de alta
+# asi si se reinicia el monitor no hay que volver a darse de alta.
+# Va en una carpeta aparte para que en docker se pueda montar fuera y no se pierda al borrar el contenedor
+CARPETA_CREDENCIALES = "credenciales"
 
 def fichero_credencial(id_ws):
-    return "credencial_" + id_ws + ".txt"
+    return os.path.join(CARPETA_CREDENCIALES, "credencial_" + id_ws + ".txt")
 
 def leer_credencial(id_ws):
     if not os.path.exists(fichero_credencial(id_ws)):
@@ -75,6 +77,7 @@ def leer_credencial(id_ws):
         return f.read().strip()
 
 def guardar_credencial(id_ws, credencial):
+    os.makedirs(CARPETA_CREDENCIALES, exist_ok=True)
     with open(fichero_credencial(id_ws), "w") as f:
         f.write(credencial)
 
@@ -310,6 +313,7 @@ def main():
             central = None#no hya conexion con central
     latidos = 0
     vueltas = 0
+    ultimo_intento = time.time() # Para no intentar conectar con la central cada segundo si nos dice que no
     ultima_respuesta = ""
     while True:
         vueltas += 1
@@ -317,6 +321,7 @@ def main():
         # Desde el menu nos piden cerrar con la central (reautenticar, alta o baja)
         if RECONECTAR:
             RECONECTAR = False
+            ultimo_intento = 0 # Lo ha pedido el usuario, se intenta ya sin esperar
             if central is not None:
                 central.close()
                 central = None
@@ -324,7 +329,9 @@ def main():
 
         # Si se ha caido la central intentamos conectar otra vez, menos si nos han revocado la clave
         # o no estamos dados de alta (si no estaria todo el rato sacando el aviso)
-        if central is None and not REVOCADA and leer_credencial(id_ws) is not None:
+        # Se prueba como mucho cada 5 segundos, si no saca el mismo error todo el rato
+        if central is None and not REVOCADA and leer_credencial(id_ws) is not None and time.time() - ultimo_intento >= 5:
+            ultimo_intento = time.time()
             central = conectar_central(ip_central, puerto_central, id_ws, ubicacion)
             if central is not None and averia:
                 # La central se olvida de la averia al volver a autenticarnos, hay que repetirsela

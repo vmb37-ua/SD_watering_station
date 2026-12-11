@@ -12,3 +12,6 @@ WM_WS/certs/
 *.pem
 node_modules/
 *.tmp
+# Credenciales que el registry le da a cada monitor
+credenciales/
+credencial_*.txt
