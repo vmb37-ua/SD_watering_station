@@ -178,7 +178,7 @@ def atender(conn, addr):
     print("Conexión desde", addr)
     op = OperadorTramas(conn)
     # Vamos a utilizar el contador de conexiones para situar cada conexion con su estacion. Si por algun motivo la estacion duplicase conexiones se podrían evitar fallos
-    man = ManejadorDatos(next(cont_conexiones))
+    man = ManejadorDatos(next(cont_conexiones), addr[0])
     try:
         while True:
             saludo = op.leer_control()

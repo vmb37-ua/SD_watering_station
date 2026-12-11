@@ -76,7 +76,7 @@ class Estacion:
         # que lo necesiten para no sobrecargar la red. 
         dicc = {"id":self.id, "ubicacion":self.ubicacion, "estado":self.estado(), "averia":self.averia, "caudal":0, "volumen":0, "operador":None, "transcurrido":0, "duracion": 0,
                 "motivo": self.motivo(), "ip": self.ip, "registrada": self.registrada, "autenticada": self.clave is not None,
-                "token": huella(self.clave), "token_desde": self.clave_desde, "revocada": self.revocada, "clima": self.clima}
+                "token": clave_hash(self.clave), "token_desde": self.clave_desde, "revocada": self.revocada, "clima": self.clima}
         if self.sesion and self.sesion["estado"] == "ACTIVO":
             dicc["caudal"] = self.sesion["caudal"]
             dicc["volumen"] = self.sesion["volumen"]

@@ -2,3 +2,4 @@
 1.2 Pon un buen formato del código de api_central, sin añadir comentarios
 1.3 Ayudame con la librería Fernet, firmas de funciones y returns
 1.4 Creame la nueva página de front en WM_Front con las especificaciones del enunciado
+1.5 Ayudame a detectar los bugs y errores de coordinador.py
