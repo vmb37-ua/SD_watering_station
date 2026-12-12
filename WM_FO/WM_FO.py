@@ -1,4 +1,4 @@
-import argparse, json, os, threading, time, uuid
+import argparse, json, os, socket, threading, time, uuid
 from collections import deque
 from datetime import datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -12,6 +12,15 @@ ESPERA_ENTRE_SERVICIOS = 4
 
 # TTL a central
 TIMEOUT_RESPUESTA = 30 
+
+# Hacemos un connect rápido de UDP para sacar la ip
+def mi_ip():
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+    except OSError:
+        return None
 
 # Al asignar las particiones nos ponemos a la cola
 def alFinal(consumidor, particiones):
@@ -97,7 +106,7 @@ class Operario:
         self.finalizadas[peticion] = threading.Event()
         with self.lock: 
             self.peticiones[peticion] = {"request_id": peticion, "ws_id": estacion, "estado": "ENVIADA", "caudal": 0, "volumen": 0,"transcurrido": 0, "duracion": duracion, "resumen": ""}
-        self.producer.produce(T_REQUESTS, json.dumps({"request_id": peticion, "operator_id": self.operario, "ws_id": estacion, "duration_s": duracion, "source": "FO"}).encode())
+        self.producer.produce(T_REQUESTS, json.dumps({"request_id": peticion, "operator_id": self.operario, "ws_id": estacion, "duration_s": duracion, "source": "FO", "ip":self.ip}).encode())
         self.producer.flush(5)
         self.log(f"Petición {peticion} enviada: regar {estacion} durante {duracion}s")
         return peticion
