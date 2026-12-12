@@ -5,6 +5,7 @@ from confluent_kafka import Producer, Consumer, KafkaException
 from confluent_kafka.admin import AdminClient, NewTopic
 
 from estado import DISPONIBLE
+from seguridad import generar_clave, sobre, abrir_sobre
 
 # Lista de topics de kafka
 T_REQUESTS = "watering.requests" # peticion de riego
@@ -16,6 +17,7 @@ TOPICS = [T_REQUESTS, T_COMMANDS, T_TELEMETRY, T_EVENTS, T_NOTIFICATIONS]
 
 TIMEOUT_AUTORIZACION = 5 # segundos que se esperan a que la estacion acepte inicio
 PERIODO_LISTA = 2 # cada cuanto se envia la lista de estaciones a los operarios
+PERIODO_REGISTRY = 5
 
 MOTIVOS = {
     "TIMEOUT": "tiempo límite alcanzado",
@@ -25,6 +27,8 @@ MOTIVOS = {
     "CENTRAL": "parado por CENTRAL",
     "DESCONEXION": "estación desconectada de CENTRAL",
     "REINICIO": "el engine de la estación se ha reiniciado",
+    "REVOCADA": "clave de cifrado revocada por CENTRAL",
+    "BAJA": "estación dada de baja en WM_Registry",
 }
 
 def alFinal(consumer, particiones):
@@ -35,14 +39,17 @@ def alFinal(consumer, particiones):
     consumer.assign(particiones)
 
 class Coordinador:
-    def __init__(self, estado, broker):
+    def __init__(self, estado, broker, registry):
         self.estado = estado
         self.broker = broker
+        self.registry = registry
         self.producer = Producer({"bootstrap.servers": broker})
+        self.ultimo_rechazo = {}
 
     def arrancar(self):
         threading.Thread(target=self._bucle_consumo, daemon=True).start()
         threading.Thread(target=self._bucle_periodico, daemon=True).start()
+        threading.Thread(target=self._bucle_registry, daemon=True).start()
 
     # Esta funcion crea los topics si no existen, solo con 1 particion
     def _crear_topics(self):
@@ -70,7 +77,11 @@ class Coordinador:
 
     # El operador ** es para hacer funciones poliadicas, recibo cualquier numero de argumentos nombrados.
     def comando(self, id, tipo, **cosas):
-        self.enviar(T_COMMANDS, {"type": tipo, "ws_id": id, **cosas})
+        est = self.estado.estaciones.get(id)
+        if est is None or est.clave is None:
+            self.estado.log(f"No se envía {tipo} a {id}: la estación no tiene clave de cifrado")
+            return
+        self.enviar(T_COMMANDS, sobre(id, est.clave, {"type": tipo, "ws_id": id, **cosas}))
 
     def notificar(self, operador, peticion, estacion, tipo, texto, **cosas):
         self.estado.log(f"[OP {operador} -> EST {estacion}] {texto}")
@@ -92,8 +103,20 @@ class Coordinador:
             try:
                 datos = json.loads(msg.value())
                 if msg.topic() == T_REQUESTS:
+                    if "data" in datos:
+                        datos = self.descifrar(datos)
+                        if datos is None:
+                            continue
+                        datos["operator_id"] = "LOCAL"
+                    elif datos.get("operator_id") == "LOCAL":
+                        self.estado.auditar("MENSAJE_RECHAZADO", f"Petición LOCAL sin cifrar para {datos.get('ws_id')}", quien="LOCAL", ip=datos.get("ip"), nivel="WARN")
+                        continue
                     self.peticion(datos)
-                elif msg.topic() == T_EVENTS:
+                    continue
+                datos = self.descifrar(datos)
+                if datos is None:
+                    continue
+                if msg.topic() == T_EVENTS:
                     self.evento(datos)
                 elif msg.topic() == T_TELEMETRY:
                     self.telemetria(datos)
@@ -117,7 +140,11 @@ class Coordinador:
 
     def peticion(self, mensaje):
         # Nos aseguramos de que se pasen los parametros aunque alguno no exista. Si no hay id se genera un hexadecimal del UUID para esta instancia
-        self.solicitar_riego(mensaje.get("operator_id", "?"), mensaje.get("ws_id", "?"), mensaje.get("duration_s", 30), mensaje.get("request_id") or uuid.uuid4().hex[:8])
+        operario, estacion = mensaje.get("operator_id", "?"), mensaje.get("ws_id", "?")
+        ip = mensaje.get("ip")
+        if operario == "LOCAL" and estacion in self.estado.estaciones:
+            ip = self.estado.estaciones[estacion].ip
+        self.solicitar_riego(operario, estacion, mensaje.get("duration_s", 30), mensaje.get("request_id") or uuid.uuid4().hex[:8], ip)
 
     def validar(self, operario, estacion, duracion):
         # Devolvemos el motivo por el que no se permite el uso del operario sobre la estacion
@@ -134,15 +161,17 @@ class Coordinador:
             return f"La estación {estacion} ya tiene un riego en curso o pendiente"
         return None
 
-    def solicitar_riego(self, operario, estacion, tiempo, peticion):
+    def solicitar_riego(self, operario, estacion, tiempo, peticion, ip=None):
         try:
             duracion = int(tiempo)
         except (TypeError, ValueError):
             duracion = -1
             
         self.notificar(operario, peticion, estacion, "INFO", f"Petición {peticion} recibida: regar {estacion} durante {duracion}s")  
+        self.estado.auditar("RIEGO_SOLICITADO", f"{operario} pide regar {estacion} durante {duracion}s", quien=operario, ip=ip, ws_id=estacion, request_id=peticion, duracion=duracion)
         motivo = self.validar(operario, estacion, duracion)
         if motivo:
+            self.estado.auditar("RIEGO_DENEGADO", motivo, quien=operario, ip=ip, nivel="WARN", ws_id=estacion, request_id=peticion)
             self.notificar(operario, peticion, estacion, "DENIED", f"Riego denegado: {motivo}", reason=motivo)
             return
 
@@ -169,6 +198,8 @@ class Coordinador:
         est.sesion = None
         # Si no devuelve nada enviamos el mismo motivo
         texto_motivo = MOTIVOS.get(motivo, motivo)
+        self.estado.auditar("RIEGO_FINALIZADO" if ses["estado"] != "PENDIENTE" else "RIEGO_DENEGADO", f"{estacion}: {texto_motivo}", quien=ses["operator_id"],
+                            ip=est.ip, ws_id=estacion, request_id=ses["request_id"], volumen=volumen, motivo=motivo)
         if ses["estado"] == "PENDIENTE":
             self.notificar(ses["operator_id"], ses["request_id"], estacion, "DENIED", f"Riego DENEGADO: {texto_motivo}", reason=texto_motivo)
         else:
@@ -195,11 +226,12 @@ class Coordinador:
             # Si ya existia una sesion la reiniciamos y mantenemos su estado de bloqueo
             if est.sesion:
                 self.cerrar_sesion(estacion, "REINICIO")
-            self.comando(estacion, "STATE", blocked=est.bloqueada)
+            self.enviar_estado(estacion)
         elif tipo == "STARTED" and s:
             s["estado"] = "ACTIVO"
             s["inicio"] = time.time()
             self.estado.persistir(estacion)
+            self.estado.auditar("RIEGO_INICIADO", f"Electroválvula de {estacion} abierta ({s['duracion']} s)", quien=s["operator_id"], ip=est.ip, ws_id=estacion, request_id=peticion)
             self.notificar(s["operator_id"], peticion, estacion, "AUTHORIZED", f"Riego AUTORIZADO. Electroválvula de {estacion} abierta ({s['duracion']} s)", duration_s=s["duracion"])
         elif tipo == "REJECTED" and s:
             self.cerrar_sesion(estacion, f"La estación ha rechazado el riego ({m.get('reason')})")
@@ -229,7 +261,7 @@ class Coordinador:
         self.estado.persistir(estacion)
         self.estado.log(f"Estación {estacion} autenticada y conectada -> {est.estado()}")
         # Si la central la bloquea mientras esta apagada se acutaliza
-        self.comando(estacion, "STATE", blocked=est.bloqueada)
+        self.enviar_estado(estacion)
 
     def desconectar(self, estacion, token):
         est = self.estado.estaciones.get(estacion)
@@ -240,8 +272,9 @@ class Coordinador:
         if est.sesion:
             self.comando(estacion, "STOP")
             self.cerrar_sesion(estacion, "DESCONEXION")
+        est.clave = None
         self.estado.persistir(estacion)
-        self.estado.log(f"Estación {estacion} DESCONECTADA")
+        self.estado.auditar("DESCONEXION", f"Estación {estacion} DESCONECTADA", quien=estacion, ip=est.ip, nivel="WARN")
 
     def alerta(self, estacion, motivo):
         est = self.estado.estaciones[estacion]
@@ -250,15 +283,35 @@ class Coordinador:
             self.comando(estacion, "STOP")
             self.cerrar_sesion(estacion, "LEAK")
         self.estado.persistir(estacion)
-        self.estado.log(f"[!] ALERTA en {estacion}: {motivo} -> FUGA")
+        self.estado.auditar("FUGA", f"[!] ALERTA en {estacion}: {motivo} -> FUGA", quien=estacion, ip=est.ip, nivel="WARN")
 
     def limpiar(self, estacion):
         est = self.estado.estaciones[estacion]
         est.averia = None
         self.estado.persistir(estacion)
-        self.estado.log(f"Avería de {estacion} resuelta -> {est.estado()}")
+        self.estado.auditar("FUGA_RESUELTA", f"Avería de {estacion} resuelta -> {est.estado()}", quien=estacion, ip=est.ip)
 
-    def orden(self, accion, destino, duracion=30):
+    # Alta del operario para la api
+    def alta_operario(self, id, nombre, ip):
+            id = str(id or "").strip()
+            if not id:
+                return "Falta el id del operario"
+            
+            nombre = str(nombre or "").strip() or id
+            self.estado.alta_operario(id, nombre)
+            self.estado.auditar("OPERARIO_ALTA", f"Alta del operario {id} ({nombre})", quien="PANEL", ip=ip)
+            return None
+
+    # Lista de info de los riegos en curso
+    def riegos_en_curso(self):
+            lista = []
+            for e in list(self.estado.estaciones.values()):
+                sesion = e.sesion
+                if sesion:
+                    lista.append({"ws_id": e.id, "request_id": sesion["request_id"], "operador": sesion["operator_id"], "estado": sesion["estado"], "duracion": sesion["duracion"], "transcurrido": sesion["transcurrido"], "caudal": sesion["caudal"], "volumen": sesion["volumen"]})
+            return lista
+
+    def orden(self, accion, destino, duracion=30, ip=None):
         if destino == "*":
             destinos = list(self.estado.estaciones)  
         else:
@@ -269,19 +322,158 @@ class Coordinador:
             if est is None:
                 return f"La estación {id} no existe"
             if accion == "START":
-                self.solicitar_riego("CENTRAL", id, duracion, uuid.uuid4().hex[:8])
+                self.solicitar_riego("CENTRAL", id, duracion, uuid.uuid4().hex[:8], ip)
             elif accion == "BLOCK":
                 est.bloqueada = True
                 self.comando(id, "BLOCK")
                 if est.sesion:
                     self.cerrar_sesion(id, "BLOCKED")
                 self.estado.persistir(id)
-                self.estado.log(f"CENTRAL bloquea {id} -> FUERA DE SERVICIO")
+                self.estado.auditar("BLOQUEO", f"CENTRAL bloquea {id} -> FUERA DE SERVICIO", quien="CENTRAL", ip=ip, ws_id=id)
             elif accion == "UNBLOCK":
                 est.bloqueada = False
                 self.comando(id, "UNBLOCK")
                 self.estado.persistir(id)
-                self.estado.log(f"CENTRAL desbloquea {id} -> {est.estado()}")
+                self.estado.auditar("DESBLOQUEO", f"CENTRAL desbloquea {id} -> {est.estado()}", quien="CENTRAL", ip=ip, ws_id=id)
             else:
                 return f"Acción {accion} desconocida"
         return None
+
+    def revocar(self, estacion, quien="CENTRAL", ip=None):
+        # Borra la clave de una WS y se queda fuera de servicio
+        est = self.estado.estaciones.get(estacion)
+        if est is None:
+            return f"La estación {estacion} no existe"
+        if est.clave is None:
+            return f"La estación {estacion} no tiene ninguna clave activa"
+        
+        if est.sesion:
+            self.comando(estacion, "STOP")
+        est.clave = None
+        est.revocada = True
+        self.cerrar_sesion(estacion, "REVOCADA")
+        self.estado.persistir(estacion)
+        self.estado.auditar("CLAVE_REVOCADA", f"Clave de {estacion} revocada, queda FUERA DE SERVICIO hasta que se autentique",quien=quien, ip=ip, nivel="WARN", ws_id=estacion)
+        return None
+
+    def clima(self, estacion, parte, ip=None):
+        # Parte del tiempo para central. Se ejecuta al cambiar la alerta
+        est = self.estado.estaciones.get(estacion)
+        if est is None:
+            return f"La estación {estacion} no existe"
+        
+        antes = est.alerta_clima()
+        if parte is None:
+            est.clima = None
+        else:
+            est.clima = {"ciudad": parte.get("ciudad"), "temperatura": parte.get("temperatura"), "descripcion": parte.get("descripcion"),"alerta": bool(parte.get("alerta")), "motivo": parte.get("motivo"), "fecha": datetime.now().isoformat(timespec="seconds")}
+        
+        ahora = est.alerta_clima()
+        if bool(antes) == bool(ahora):
+            return None
+        if ahora:
+            regando = est.sesion is not None and est.sesion["estado"] == "ACTIVO"
+            # Avisamos de que detendremos el riego en su caso de alerta
+            extra = ". El riego en curso terminará con normalidad" if regando else ""
+            self.estado.auditar("CLIMA_ALERTA", f"Alerta climática en {estacion} ({est.clima.get('ciudad')}): {ahora}{extra}", quien="WM_W", ip=ip, nivel="WARN", ws_id=estacion, ciudad=est.clima.get("ciudad"), temperatura=est.clima.get("temperatura"), tiempo=est.clima.get("descripcion"))
+        else:
+            self.estado.auditar("CLIMA_OK", f"Alerta climática cancelada en {estacion}, se restaura", quien="WM_W", ip=ip, ws_id=estacion)
+        
+        self.enviar_estado(estacion)
+        self.estado.persistir(estacion)
+        return None
+
+    def _bucle_registry(self):
+        # En bucle miramos que estaciones están dadas de alta en registry para ensenarlo en el panel y para poner fuera de servicio a las que se han dado de baja
+        
+        sin_registry = False
+        while True:
+            time.sleep(PERIODO_REGISTRY)
+            lista = self.registry.listar()
+            if lista is None:
+                if not sin_registry:
+                    self.estado.log("No se puede consultar la lista de WM_Registry")
+                    sin_registry = True
+                continue
+            sin_registry = False
+            registradas = {e["id"]: e for e in lista}
+            for id, e in registradas.items():
+                est = self.estado.estaciones.get(id)
+                if est is None or est.ubicacion != e["ubicacion"]:
+                    self.estado.registrar(id, e["ubicacion"])
+                self.estado.estaciones[id].registrada = True
+            for id, est in list(self.estado.estaciones.items()):
+                if id in registradas or est.registrada is False:
+                    continue
+                est.registrada = False
+                if est.sesion:
+                    self.comando(id, "STOP")
+                est.clave = None
+                self.cerrar_sesion(id, "BAJA")
+                self.estado.persistir(id)
+                self.estado.auditar("WS_BAJA", f"{id} ya no está en WM_Registry, se retira su clave", quien=id, ip=est.ip, nivel="WARN")
+
+    def autenticar(self, estacion, token_auth, conexion, ip):
+        # Intermedia entre la estación y el registry para generar una clave nueva de forma segura para la WS (un dolor de cabeza)
+        clave = generar_clave()
+
+        datos, motivo = self.registry.autenticar(estacion, token_auth, clave)
+        if datos is None:
+            self.estado.auditar("AUTH_KO", f"Autenticación fallida de {estacion}: {motivo}", quien=estacion, ip=ip, nivel="WARN")
+            return None, motivo
+        
+        est = self.estado.estaciones.get(estacion)
+        if est is None or est.ubicacion != datos["ubicacion"]:
+            self.estado.registrar(estacion, datos["ubicacion"])
+            est = self.estado.estaciones[estacion]
+
+        est.registrada = True
+        est.clave = clave
+        est.clave_desde = datetime.now().isoformat(timespec="seconds")
+        est.revocada = False
+        est.ip = ip
+        self.estado.auditar("AUTH_OK", f"{estacion} autenticada, nueva clave de cifrado entregada", quien=estacion, ip=ip)
+        self.conectar(estacion, conexion)
+        return datos, None
+
+    # Le manda al engine si esta bloquedo o si hay alerta
+    def enviar_estado(self, id):
+        est = self.estado.estaciones[id]
+        self.comando(id, "STATE", blocked=est.bloqueada, weather=bool(est.alerta_clima()))
+
+    def rechazar(self, ws_id, motivo):
+        # Rechaza un mensaje que no se puede descifrar
+        ahora = time.time()
+        if ahora - self.ultimo_rechazo.get(ws_id, 0) > 10:
+            self.ultimo_rechazo[ws_id] = ahora
+            est = self.estado.estaciones.get(ws_id)
+            self.estado.auditar("MENSAJE_RECHAZADO", f"Mensaje de {ws_id} descartado: {motivo}", quien=ws_id, ip=est.ip if est else None, nivel="WARN")
+
+    def descifrar(self, s):
+        # Abre el sobre de cifrado de kafka y comprueba el id de ws
+        ws_id = s.get("ws_id")
+        est = self.estado.estaciones.get(ws_id)
+
+        if est is None:
+            self.rechazar(ws_id, "estación desconocida")
+            return None
+        
+        if "data" not in s:
+            self.rechazar(ws_id, "mensaje sin cifrar")
+            return None
+        
+        if est.clave is None:
+            self.rechazar(ws_id, "la estación no tiene clave activa")
+            return None
+        
+        m = abrir_sobre(est.clave, s)
+        if m is None:
+            # Rechazamos si no podemos descifrar
+            self.rechazar(ws_id, "no se puede descifrar con su clave")
+            return None
+        
+        # El id de dentro (cifrado) tiene que coincidir con el de fuera o si no la rechazamos
+        if m.get("ws_id") != ws_id:
+            self.rechazar(ws_id, "el id cifrado no coincide")
+            return None
+        return m

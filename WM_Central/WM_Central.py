@@ -2,7 +2,8 @@ import socket, sqlite3, threading, os, argparse, itertools
 
 from estado import Estado
 from coordinador import Coordinador
-from panel import arrancar_panel
+from api_central import arrancar_api
+from seguridad import ClienteRegistry, cifrar_texto, descifrar_texto
 
 IP = '0.0.0.0' # Es necesario escuchar en todas las interfaces de red porque no sabemos cual asigna docker al exterior
 PORT = int(os.getenv('PORT', 5000))
@@ -19,16 +20,35 @@ coord = None # El cordinador debe instanciarse en main
 cont_conexiones = itertools.count(1) # Usamos esta libreria para crear un iterador a 1
 
 class ManejadorDatos():
-    def __init__(self, conn_id, comando="", args=[], respuesta = ""):
+    def __init__(self, conn_id, ip, comando="", args=[], respuesta = ""):
         self.comando = comando
         self.args = args
         self.respuesta = respuesta
         self.conn_id = conn_id
+        self.ip = ip
         # Claramente no lo podemos poner a 0 o se confundiria con la estacion 0
         # Esto nos permite saber que estacion este autenticada
         self.ws_id = None 
+        self.clave = None
     
     def leerDatos(self, datos:str):
+        # El AUTH es lo unico que va en claro, y no lleva la credencial sino un token cifrado con ella
+        self.clave = None
+        if not datos.startswith("AUTH#") and self.ws_id is not None:
+            est = coord.estado.estaciones.get(self.ws_id)
+            if est is None or est.clave is None:
+                # Si le han revocado la calve se tendra que volver a autenticar
+                self.comando = "KO_KEY"
+                self.respuesta = f"KO_KEY#{self.ws_id}#Clave revocada, vuelva a autenticarse"
+                return
+            texto = descifrar_texto(est.clave, datos)
+            if texto is None:
+                coord.estado.auditar("MENSAJE_RECHAZADO", f"Trama de {self.ws_id} que no se puede descifrar", quien=self.ws_id, ip=self.ip, nivel="WARN")
+                self.comando = "ERR"
+                self.respuesta = f"ERR#{self.ws_id}#Mensaje no descifrable"
+                return
+            self.clave = est.clave
+            datos = texto
 
         # Naturalmente el caracter # no se puede utilizar como un dato más, es el separador
         lista = datos.split("#")
@@ -67,24 +87,26 @@ class ManejadorDatos():
             self.respuesta = f"ERR#{self.comando}#Comando no reconocido"
 
     def manejar_AUTH(self):
-        # AUTH#<estacion>
-        # Solo podran autenticarse las estaciones que esten guardadas en BD
-        estacion_num = self.args[0]
-        estacion = coord.estado.estaciones.get(estacion_num)
-        if estacion is None:
-            return f"KO_AUTH#{estacion_num}#Estacion no registrada"
+        # AUTH#<estacion>#<token>   el token es el id de la estacion cifrado con la credencial que le dio WM_Registry
+        if len(self.args) < 2:
+            return f"KO_AUTH#{self.args[0] if self.args else '?'}#Faltan las credenciales, registrese primero en WM_Registry"
+        
+        estacion_num, token = self.args[0], self.args[1]
+
+        # Esta conexion solo puede ser de una estacion
+        if self.ws_id is not None and self.ws_id != estacion_num:
+            return f"KO_AUTH#{estacion_num}#Esta conexion ya es de la estacion {self.ws_id}"
+        
+        datos, motivo = coord.autenticar(estacion_num, token, self.conn_id, self.ip)
+        if datos is None:
+            return f"KO_AUTH#{estacion_num}#{motivo}"
         self.ws_id = estacion_num
-        # Ponemos en marcha la estacion
-        coord.conectar(estacion_num, self.conn_id)
-        return f"OK_AUTH#{estacion_num}#{estacion.ubicacion}"
+        # La clave de cifrado va cifrada con la credencial de la estacion, solo ella la puede leer
+        return f"OK_AUTH#{estacion_num}#{datos['ubicacion']}#{datos['clave_cifrada']}"
         
     def manejar_REG(self):
         # REG#<estacion>#<ubicacion>
-        try:
-            coord.estado.registrar(self.args[0], self.args[1])
-        except Exception as e:
-            return f"ERR_REG#Error de Sqlite -> {e}"
-        return f"OK_REG#{self.args[0]}"
+        return "ERR#REG#El alta de las estaciones ya no se hace asi"
     
     def manejar_ALERT(self):
         # ALERT#<estacion>#<motivo>
@@ -156,7 +178,7 @@ def atender(conn, addr):
     print("Conexión desde", addr)
     op = OperadorTramas(conn)
     # Vamos a utilizar el contador de conexiones para situar cada conexion con su estacion. Si por algun motivo la estacion duplicase conexiones se podrían evitar fallos
-    man = ManejadorDatos(next(cont_conexiones))
+    man = ManejadorDatos(next(cont_conexiones), addr[0])
     try:
         while True:
             saludo = op.leer_control()
@@ -176,7 +198,11 @@ def atender(conn, addr):
                 man.leerDatos(datos)
                 break
 
-            trama_respuesta = op.construir_trama(man.respuesta.encode())
+            # A partir de ahora estos mensajes TCP irán cifrados con la clave de la estación
+            respuesta = man.respuesta
+            if man.clave is not None:
+                respuesta = cifrar_texto(man.clave, respuesta)
+            trama_respuesta = op.construir_trama(respuesta.encode())
             for i in range(3):
                 conn.sendall(trama_respuesta)
                 if op.leer_control() == ACK:
@@ -206,12 +232,17 @@ def main():
     parser.add_argument("broker", nargs="?", default=os.getenv("KAFKA_BOOTSTRAP", "localhost:9092"), help="IP:puerto del bootstrap-server de Kafka")
     parser.add_argument("--http-port", type=int, default=int(os.getenv("HTTP_PORT", 8080)), help="Puerto del panel web")
     parser.add_argument("--db", default=DB_PATH, help="Ruta de la base de datos SQLite")
+    parser.add_argument("--registry", default=os.getenv("REGISTRY_URL", ""), help="URL del API de WM_Registry")
+    parser.add_argument("--registry-ca", default=os.getenv("REGISTRY_CA"), help="Certificado del Registry si es autofirmado")
     argumentos = parser.parse_args()
 
     estado = Estado(argumentos.db)
-    coord = Coordinador(estado, argumentos.broker)
+    if not argumentos.registry:
+        estado.log("AVISO: sin --registry ninguna estación podra autenticarse")
+    registry = ClienteRegistry(argumentos.registry, os.getenv("REGISTRY_API_KEY", ""), argumentos.registry_ca)
+    coord = Coordinador(estado, argumentos.broker, registry)
     coord.arrancar()
-    arrancar_panel(coord, argumentos.http_port)
+    arrancar_api(coord, argumentos.http_port)
     
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as soc:
         # Cambiamos las opciones de la conexion para que no haya que esperar a que linux vuelva a liberar la direccion tras cerrar

@@ -1,11 +1,176 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="es">
 <head>
-  <meta charset="UTF-8">
-  <title>WaterManagement - Panel</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WM Central</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #1f2630; color: #eee; }
+  header { background: #0e4d7a; padding: 12px 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  header h1 { margin: 0; font-size: 1.3em; flex: 1; }
+  main { display: grid; grid-template-columns: 1fr 420px; gap: 16px; padding: 16px; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; align-content: start; }
+  .ws { border-radius: 8px; padding: 10px 12px; color: #111; }
+  .ws h2 { margin: 0; font-size: 1.4em; }
+  .ws .ubi { font-size: .9em; margin-bottom: 6px; }
+  .ws .dato { font-size: .9em; }
+  .ws .motivo { font-weight: bold; margin: 4px 0; }
+  .ws .seg { font-size: .8em; background: rgba(255,255,255,.35); border-radius: 4px; padding: 4px 6px; margin-top: 6px; }
+  .ws .botones { margin-top: 8px; display: flex; gap: 4px; flex-wrap: wrap; }
+  .DISPONIBLE { background: #3cb44b; }
+  .REGANDO { background: #3cb44b; animation: parpadeo 1s infinite; }
+  .FUGA { background: #e6194b; color: #fff; }
+  .FUERA_SERVICIO { background: #f58231; }
+  .DESCONECTADA { background: #9a9a9a; }
+  @keyframes parpadeo { 50% { background: #a6f0ad; } }
+  button { cursor: pointer; border: 0; border-radius: 4px; padding: 4px 8px; font-size: .85em; }
+  button.peligro { background: #7a0e1e; color: #fff; }
+  section { background: #2b3440; border-radius: 8px; padding: 10px; margin-bottom: 12px; }
+  section h3 { margin: 0 0 8px 0; }
+  .log { font-family: monospace; font-size: .8em; max-height: 35vh; overflow-y: auto; white-space: pre-wrap; }
+  input { width: 70px; }
+  table { width: 100%; font-size: .85em; border-collapse: collapse; }
+  td, th { text-align: left; padding: 2px 4px; border-bottom: 1px solid #3a4552; }
+  .WARN { color: #ffb347; } .ERROR { color: #ff6b6b; }
+  .alerta { color: #ff6b6b; font-weight: bold; } .ok { color: #7ee08a; }
+  #conexion { font-size: .85em; }
+</style>
 </head>
 <body>
-  <h1>WaterManagement</h1>
-  <!-- TODO: tabla de WS (estado, registro, token), operarios, errores, clima y alertas -->
+<header>
+  <h1>WaterManagement · CENTRAL</h1>
+  <span id="conexion"></span>
+  <span>Clave admin: <input id="admin" type="password" style="width:120px" placeholder="ADMIN_TOKEN"></span>
+  <span>Duración (s): <input id="duracion" type="number" value="30" min="1"></span>
+  <span>Todas las WS:</span>
+  <button onclick="orden('START','*')">Iniciar riego</button>
+  <button onclick="orden('BLOCK','*')">Bloquear</button>
+  <button onclick="orden('UNBLOCK','*')">Activar</button>
+</header>
+<main>
+  <div>
+    <div class="grid" id="estaciones">Cargando...</div>
+    <section style="margin-top:16px">
+      <h3>Riegos en curso</h3>
+      <table id="riegos"></table>
+    </section>
+    <section>
+      <h3>Clima (WM_W) y alertas</h3>
+      <table id="clima"></table>
+    </section>
+    <section>
+      <h3>Auditoría</h3>
+      <table id="auditoria"></table>
+    </section>
+  </div>
+  <div>
+    <section>
+      <h3>Mensajes</h3>
+      <div id="eventos" class="log"></div>
+    </section>
+    <section>
+      <h3>Operarios</h3>
+      <table id="operadores"></table>
+      <p><input id="op-id" placeholder="Id" style="width:60px"> <input id="op-nombre" placeholder="Nombre" style="width:140px">
+         <button onclick="altaOperario()">Alta</button></p>
+    </section>
+    <section>
+      <h3>Últimos riegos</h3>
+      <table id="historial"></table>
+    </section>
+  </div>
+</main>
+<script>
+const TEXTO = { DISPONIBLE: "Disponible", REGANDO: "Regando", FUGA: "FUGA", FUERA_SERVICIO: "Fuera de Servicio", DESCONECTADA: "Desconectada" };
+
+// Todo lo que viene de la API se escapa antes de meterlo en el HTML (la ubicacion la escribe la propia WS)
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const hora = f => f ? esc(f.slice(11, 19)) : "-";
+
+// La clave de administrador solo se guarda en esta pestaña
+const admin = document.getElementById("admin");
+try { admin.value = sessionStorage.getItem("admin") || ""; } catch (e) {}
+admin.addEventListener("change", () => { try { sessionStorage.setItem("admin", admin.value); } catch (e) {} });
+
+async function llamar(metodo, url, cuerpo) {
+  const r = await fetch(url, { method: metodo, headers: { "Content-Type": "application/json", "X-API-Key": admin.value },
+                               body: cuerpo ? JSON.stringify(cuerpo) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (j.error) alert(j.error);
+  refrescar();
+}
+function orden(accion, ws) { llamar("POST", "/api/orden", { accion, ws_id: ws, duracion: +document.getElementById("duracion").value }); }
+function revocar(ws) {
+  if (confirm(`¿Borrar la clave de ${ws}? Se quedará fuera de servicio hasta que su monitor se autentique otra vez.`))
+    llamar("DELETE", `/api/estaciones/${encodeURIComponent(ws)}/clave`);
+}
+function altaOperario() {
+  llamar("POST", "/api/operarios", { id: document.getElementById("op-id").value, nombre: document.getElementById("op-nombre").value });
+}
+function bajaOperario(id) { if (confirm(`¿Dar de baja a ${id}?`)) llamar("DELETE", `/api/operarios/${encodeURIComponent(id)}`); }
+
+function tarjeta(e) {
+  const reg = e.registrada === null ? "?" : (e.registrada ? "sí" : "<b>NO</b>");
+  const token = e.autenticada ? `${esc(e.token)} (desde ${hora(e.token_desde)})` : (e.revocada ? "<b>REVOCADA</b>" : "sin clave");
+  const clima = e.clima ? `${esc(e.clima.ciudad)}: ${Number(e.clima.temperatura).toFixed(1)} ºC, ${esc(e.clima.descripcion)}` : "sin datos";
+  const id = esc(e.id);
+  return `
+    <div class="ws ${esc(e.estado)}">
+      <h2>${id}</h2>
+      <div class="ubi">${esc(e.ubicacion)}</div>
+      <div><b>${TEXTO[e.estado] || esc(e.estado)}</b>${e.averia ? " (" + esc(e.averia) + ")" : ""}</div>
+      ${e.motivo ? `<div class="motivo">${esc(e.motivo)}</div>` : ""}
+      ${e.estado === "REGANDO" ? `
+        <div class="dato">Caudal: <b>${e.caudal.toFixed(1)} L/min</b></div>
+        <div class="dato">Volumen: <b>${e.volumen.toFixed(1)} L</b></div>
+        <div class="dato">Tiempo: ${e.transcurrido} / ${e.duracion} s</div>
+        <div class="dato">Operario: <b>${esc(e.operador)}</b></div>` : `<div class="dato">Caudal: 0 L/min</div>`}
+      <div class="seg">
+        Registro: ${reg} · Activa: ${e.estado !== "DESCONECTADA" ? "sí" : "no"}<br>
+        Token: ${token}<br>
+        IP: ${esc(e.ip || "-")}<br>
+        Clima: ${clima}${e.clima && e.clima.alerta ? ` <b>⚠ ${esc(e.clima.motivo)}</b>` : ""}
+      </div>
+      <div class="botones">
+        <button onclick="orden('START','${id}')">Regar</button>
+        <button onclick="orden('BLOCK','${id}')">Bloquear</button>
+        <button onclick="orden('UNBLOCK','${id}')">Activar</button>
+        ${e.autenticada ? `<button class="peligro" onclick="revocar('${id}')">Restaurar claves</button>` : ""}
+      </div>
+    </div>`;
+}
+
+async function refrescar() {
+  try {
+    const d = await (await fetch("/api/estado")).json();
+    if (d.error) throw new Error(d.error);
+    document.getElementById("conexion").innerHTML = `<span class="ok">● API_Central ${esc(d.hora)}</span>`;
+    document.getElementById("estaciones").innerHTML = d.estaciones.map(tarjeta).join("") || "No hay estaciones registradas";
+    document.getElementById("eventos").textContent = d.eventos.join("\n");
+    document.getElementById("operadores").innerHTML = d.operadores.map(o =>
+      `<tr><td>${esc(o.id)}</td><td>${esc(o.nombre)}</td><td>${o.activo ? "activo" : "baja"}</td>
+       <td>${o.activo ? `<button onclick="bajaOperario('${esc(o.id)}')">Baja</button>` : ""}</td></tr>`).join("");
+    document.getElementById("riegos").innerHTML = "<tr><th>WS</th><th>Operario</th><th>Estado</th><th>Tiempo</th><th>Caudal</th><th>Volumen</th></tr>" +
+      (d.riegos.map(r => `<tr><td>${esc(r.ws_id)}</td><td>${esc(r.operador)}</td><td>${esc(r.estado)}</td><td>${r.transcurrido}/${r.duracion} s</td>
+        <td>${Number(r.caudal).toFixed(1)} L/min</td><td>${Number(r.volumen).toFixed(1)} L</td></tr>`).join("") || "<tr><td colspan=6>Ninguno</td></tr>");
+    const conClima = d.estaciones.filter(e => e.clima);
+    document.getElementById("clima").innerHTML = "<tr><th>WS</th><th>Ciudad</th><th>Temp.</th><th>Tiempo</th><th>Situación</th><th>Último parte</th></tr>" +
+      (conClima.map(e => `<tr><td>${esc(e.id)}</td><td>${esc(e.clima.ciudad)}</td><td>${Number(e.clima.temperatura).toFixed(1)} ºC</td>
+        <td>${esc(e.clima.descripcion)}</td><td class="${e.clima.alerta ? "alerta" : "ok"}">${e.clima.alerta ? "ALERTA: " + esc(e.clima.motivo) : "Favorable"}</td>
+        <td>${hora(e.clima.fecha)}</td></tr>`).join("") || "<tr><td colspan=6>WM_W no ha mandado ningún parte</td></tr>");
+    document.getElementById("auditoria").innerHTML = "<tr><th>Hora</th><th>Acción</th><th>Quién</th><th>IP</th><th>Descripción</th></tr>" +
+      d.auditoria.map(a => `<tr class="${esc(a.nivel)}"><td>${hora(a.fecha)}</td><td>${esc(a.accion)}</td><td>${esc(a.quien || "-")}</td>
+        <td>${esc(a.ip || "-")}</td><td>${esc(a.descripcion)}</td></tr>`).join("");
+    document.getElementById("historial").innerHTML = "<tr><th>WS</th><th>Operario</th><th>Fin</th><th>Volumen</th><th>Salida</th></tr>" +
+      d.historial.map(r => `<tr><td>${esc(r.ws_id)}</td><td>${esc(r.operador)}</td><td>${hora(r.fin)}</td>
+        <td>${Number(r.volumen).toFixed(1)} L</td><td>${esc(r.salida)}</td></tr>`).join("");
+  } catch (e) {
+    document.getElementById("conexion").innerHTML = `<span class="alerta">● Sin conexión con API_Central</span>`;
+  }
+}
+refrescar();
+setInterval(refrescar, 1000);
+</script>
 </body>
 </html>
