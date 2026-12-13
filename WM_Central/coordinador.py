@@ -362,6 +362,16 @@ class Coordinador:
         if est is None:
             return f"La estación {estacion} no existe"
         
+        if parte is not None and parte.get("error"):
+            # WM_W no llega a OpenWeather: nos quedamos con el ultimo parte que habia y lo marcamos
+            if est.clima is None:
+                est.clima = {"ciudad": parte.get("ciudad"), "temperatura": None, "descripcion": None, "alerta": False, "motivo": None}
+            if not est.clima.get("error"):
+                est.clima["error"] = parte["error"]
+                self.estado.auditar("CLIMA_NO_DISPONIBLE", f"{estacion}: {parte['error']}", quien="WM_W", ip=ip, nivel="WARN", ws_id=estacion)
+            return None
+
+        sin_datos = est.clima is not None and est.clima.get("error")
         antes = est.alerta_clima()
         if parte is None:
             est.clima = None
@@ -369,6 +379,8 @@ class Coordinador:
             est.clima = {"ciudad": parte.get("ciudad"), "temperatura": parte.get("temperatura"), "descripcion": parte.get("descripcion"),"alerta": bool(parte.get("alerta")), "motivo": parte.get("motivo"), "fecha": datetime.now().isoformat(timespec="seconds")}
         
         ahora = est.alerta_clima()
+        if sin_datos and parte is not None:
+            self.estado.auditar("CLIMA_RESTAURADO", f"{estacion}: vuelve a haber datos de OpenWeather", quien="WM_W", ip=ip, ws_id=estacion)
         if bool(antes) == bool(ahora):
             return None
         if ahora:

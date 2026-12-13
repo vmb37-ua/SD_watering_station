@@ -113,7 +113,7 @@ function bajaOperario(id) { if (confirm(`¿Dar de baja a ${id}?`)) llamar("DELET
 function tarjeta(e) {
   const reg = e.registrada === null ? "?" : (e.registrada ? "sí" : "<b>NO</b>");
   const token = e.autenticada ? `${esc(e.token)} (desde ${hora(e.token_desde)})` : (e.revocada ? "<b>REVOCADA</b>" : "sin clave");
-  const clima = e.clima ? `${esc(e.clima.ciudad)}: ${Number(e.clima.temperatura).toFixed(1)} ºC, ${esc(e.clima.descripcion)}` : "sin datos";
+  const clima = !e.clima ? "sin datos" : e.clima.error ? `<b>${esc(e.clima.error)}</b>` : `${esc(e.clima.ciudad)}: ${Number(e.clima.temperatura).toFixed(1)} ºC, ${esc(e.clima.descripcion)}`;
   const id = esc(e.id);
   return `
     <div class="ws ${esc(e.estado)}">
@@ -156,8 +156,8 @@ async function refrescar() {
         <td>${Number(r.caudal).toFixed(1)} L/min</td><td>${Number(r.volumen).toFixed(1)} L</td></tr>`).join("") || "<tr><td colspan=6>Ninguno</td></tr>");
     const conClima = d.estaciones.filter(e => e.clima);
     document.getElementById("clima").innerHTML = "<tr><th>WS</th><th>Ciudad</th><th>Temp.</th><th>Tiempo</th><th>Situación</th><th>Último parte</th></tr>" +
-      (conClima.map(e => `<tr><td>${esc(e.id)}</td><td>${esc(e.clima.ciudad)}</td><td>${Number(e.clima.temperatura).toFixed(1)} ºC</td>
-        <td>${esc(e.clima.descripcion)}</td><td class="${e.clima.alerta ? "alerta" : "ok"}">${e.clima.alerta ? "ALERTA: " + esc(e.clima.motivo) : "Favorable"}</td>
+      (conClima.map(e => `<tr><td>${esc(e.id)}</td><td>${esc(e.clima.ciudad)}</td><td>${e.clima.temperatura == null ? "-" : Number(e.clima.temperatura).toFixed(1) + " ºC"}</td>
+        <td>${esc(e.clima.descripcion)}</td><td class="${e.clima.alerta || e.clima.error ? "alerta" : "ok"}">${e.clima.error ? esc(e.clima.error) : e.clima.alerta ? "ALERTA: " + esc(e.clima.motivo) : "Favorable"}</td>
         <td>${hora(e.clima.fecha)}</td></tr>`).join("") || "<tr><td colspan=6>WM_W no ha mandado ningún parte</td></tr>");
     document.getElementById("auditoria").innerHTML = "<tr><th>Hora</th><th>Acción</th><th>Quién</th><th>IP</th><th>Descripción</th></tr>" +
       d.auditoria.map(a => `<tr class="${esc(a.nivel)}"><td>${hora(a.fecha)}</td><td>${esc(a.accion)}</td><td>${esc(a.quien || "-")}</td>

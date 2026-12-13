@@ -20,6 +20,7 @@ URL_OPENWEATHER = "https://api.openweathermap.org/data/2.5/weather"
 CADA_SEGUNDOS = 4
 # aunque no cambie nada se repite el parte cada minuto, por si la central se ha reiniciado y lo ha perdido
 REPETIR_SEGUNDOS = 60
+SIN_CLIMA = "Imposible acceder al clima. Conexión con OpenWeather no disponible."
 lineas_malas = set()  # para no avisar de la misma linea cada 4 s
 
 
@@ -169,6 +170,7 @@ def main():
     threading.Thread(target=menu, args=(api_key,), daemon=True).start()
     antes = {}
     avisado = {}  # id_ws -> (ciudad, alerta, cuando) de lo ultimo que se le dijo a la central
+    sin_clima = set()  # WS a las que ya le hemos dicho a la central que OpenWeather no va
     while True:
         ciudades = leer_ciudades()
         # solo lo enseño si ha cambiado algo, si no cada 4 s llena la pantalla
@@ -185,7 +187,16 @@ def main():
         for id_ws, (ciudad, pais) in ciudades.items():
             parte = consultar_clima(ciudad, pais, api_key)
             if not parte:
+                # se lo decimos a la central una vez, no cada 4 s
+                if id_ws not in sin_clima and avisar_central(url_central, id_ws, {"ciudad": ciudad, "error": SIN_CLIMA}, clave_central):
+                    sin_clima.add(id_ws)
+                    print(f"{id_ws}: {SIN_CLIMA}")
                 continue
+            if id_ws in sin_clima:
+                # OpenWeather ha vuelto, mandamos el parte ya para que la central quite el aviso
+                sin_clima.discard(id_ws)
+                avisado.pop(id_ws, None)
+                print(f"{id_ws}: OpenWeather vuelve a responder")
             # solo se avisa si cambia la alerta (o la ciudad) o ha pasado un minuto, no cada 4 s
             ultimo = avisado.get(id_ws)
             if ultimo and ultimo[:2] == (ciudad, parte["alerta"]) and time.time() - ultimo[2] < REPETIR_SEGUNDOS:
