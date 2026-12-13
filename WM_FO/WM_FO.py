@@ -38,6 +38,7 @@ class Operario:
         self.peticiones = {}
         self.finalizadas = {}
         self.producer = Producer({"bootstrap.servers": broker})
+        self.ip = mi_ip()
 
     def log(self, texto):
         linea = f"{datetime.now().strftime('%H:%M:%S')} {texto}"
