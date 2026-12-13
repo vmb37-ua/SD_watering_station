@@ -8,6 +8,8 @@ CA = None
 CLAVE = None
 # La clave buena guardada mientras usamos una falsa (opcion 5 del menu), None si no
 CLAVE_BUENA = None
+# True si la central nos contesta que no entiende lo que le mandamos (se lo decimos tambien al engine)
+NO_COMPRENSIBLE = False
 # True si la central nos ha revocado la clave, entonces no se reconecta solo
 REVOCADA = False
 # El menu lo pone a True para que el bucle del main cierre la conexion con la central y se autentique otra vez
@@ -142,7 +144,7 @@ def baja_registry(id_ws):
 def conectar_central(ip, puerto, id_ws, ubicacion):
     # Una sola conexion que se queda abierta: saludo y AUTH
     # La central solo deja mandar ALERT y CLEAR por la misma conexion por la que se hizo el AUTH
-    global CLAVE, CLAVE_BUENA
+    global CLAVE, CLAVE_BUENA, NO_COMPRENSIBLE
     # Sin credencial no podemos hacer el token, primero hay que darse de alta en el registry
     credencial = leer_credencial(id_ws)
     if credencial is None:
@@ -171,6 +173,7 @@ def conectar_central(ip, puerto, id_ws, ubicacion):
         try:
             CLAVE = Fernet(credencial.encode()).decrypt(campos[3].encode()).decode()
             CLAVE_BUENA = None
+            NO_COMPRENSIBLE = False
         except (InvalidToken, IndexError):
             print("No puedo descifrar la clave que me manda la central")
             central.close()
@@ -183,7 +186,7 @@ def conectar_central(ip, puerto, id_ws, ubicacion):
 
 def hablar_central(central, mensaje):
     # Se manda por la conexion que ya esta abierta, cifrado con la clave que nos dio la central
-    global CLAVE, REVOCADA
+    global CLAVE, REVOCADA, NO_COMPRENSIBLE
     if central is None or CLAVE is None:
         return None
     try:
@@ -194,7 +197,9 @@ def hablar_central(central, mensaje):
         central.close()
         return None
     try:
-        return Fernet(CLAVE.encode()).decrypt(respuesta.encode()).decode()
+        texto = Fernet(CLAVE.encode()).decrypt(respuesta.encode()).decode()
+        NO_COMPRENSIBLE = False
+        return texto
     except InvalidToken:
         pass
     # Si no se descifra es que la central nos contesta en claro: KO_KEY o ERR
@@ -207,6 +212,7 @@ def hablar_central(central, mensaje):
         return None
     # La central no entiende lo que le mandamos (claves distintas en cada lado)
     print("Mensajes con WM_Central no comprensibles:", respuesta)
+    NO_COMPRENSIBLE = True
     return respuesta
 
 def abrir_servidor(puerto):
@@ -322,6 +328,7 @@ def main():
     engine = None # El socket del engine, None si todavia no se ha conectado
     clave_engine = None # La ultima clave que le hemos mandado al engine
     clave_pendiente = True # Para mandarsela al engine nada mas conectarse
+    aviso_engine = False # Lo ultimo que le hemos dicho al engine de si la central nos entiende
 
     # Sin engine no se puede regar, asi que empezamos con averia hasta que conteste OK
     averia = True
@@ -368,6 +375,7 @@ def main():
                 # Lo primero es decirle al engine que estacion es, el id solo lo sabe el monitor
                 enviar(engine, "ID#" + id_ws + "#" + ubicacion)
                 clave_pendiente = True
+                aviso_engine = False # el engine nuevo empieza pensando que todo va bien
             except OSError:
                 pass
             continue
@@ -381,6 +389,10 @@ def main():
                 enviar(engine, "CLAVE#" + (CLAVE or ""))
                 clave_engine = CLAVE
                 clave_pendiente = False
+            # Si la central no nos entiende (claves distintas) el engine tambien lo tiene que enseñar
+            if NO_COMPRENSIBLE != aviso_engine:
+                enviar(engine, "AVISO#" + ("NO_COMPRENSIBLE" if NO_COMPRENSIBLE else "OK"))
+                aviso_engine = NO_COMPRENSIBLE
             # Le mandamos tambien el numero para que el engine lleve la misma cuenta
             enviar(engine, "SALUD#" + str(latidos))
             respuesta = recibir(engine)

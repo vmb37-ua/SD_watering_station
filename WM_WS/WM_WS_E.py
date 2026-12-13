@@ -24,6 +24,7 @@ riego = None # Los datos del riego que hay en marcha, si no se esta regando vale
 bloqueada = False # Si la central bloquea la estacion no se puede regar
 clave = None # La clave de cifrado con la central, nos la pasa el monitor cuando se autentica
 kafka_listo = False # Si ya estamos escuchando las ordenes de la central
+no_comprensible = False # El monitor nos dice que la central no entiende nuestros mensajes (otra clave)
 clima = False # Si hay alerta del tiempo (lluvia, helada...) no se empiezan riegos nuevos
 
 def construir_trama(datos):
@@ -232,6 +233,8 @@ def estado():
         return "SIN MONITOR"
     if clave is None:
         return "SIN CLAVE"
+    if no_comprensible:
+        return "MENSAJES NO COMPRENSIBLES"
     if bloqueada:
         return "BLOQUEADA"
     if ko:
@@ -291,7 +294,7 @@ def menu():
             print("Opcion no valida")
 
 def main():
-    global id_ws, ubicacion, hay_monitor, dir_kafka, clave
+    global id_ws, ubicacion, hay_monitor, dir_kafka, clave, no_comprensible
     # WM_WS_E.py <ip_kafka:puerto> <ip_monitor:puerto>
     if len(sys.argv) != 3:
         print("Uso: python WM_WS_E.py <ip_kafka:puerto> <ip_monitor:puerto>")
@@ -350,6 +353,14 @@ def main():
                             parar_riego("SIN_CLAVE")
                             clave = None
                             print("Sin clave, esperando a que el monitor se autentique")
+                        pintar_menu()
+                    elif mensaje.startswith("AVISO"):
+                        # AVISO#NO_COMPRENSIBLE o AVISO#OK, segun si la central entiende lo que manda la estacion
+                        no_comprensible = mensaje.split("#")[1] == "NO_COMPRENSIBLE"
+                        if no_comprensible:
+                            print("Mensajes con WM_Central no comprensibles")
+                        else:
+                            print("La central vuelve a entender los mensajes")
                         pintar_menu()
         except OSError:
             hay_monitor = False
