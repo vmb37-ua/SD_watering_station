@@ -431,6 +431,7 @@ class Coordinador:
         est.clave = clave
         est.clave_desde = datetime.now().isoformat(timespec="seconds")
         est.revocada = False
+        est.incomprensible = False
         est.ip = ip
         self.estado.auditar("AUTH_OK", f"{estacion} autenticada, nueva clave de cifrado entregada", quien=estacion, ip=ip)
         self.conectar(estacion, conexion)
@@ -470,10 +471,24 @@ class Coordinador:
         if m is None:
             # Rechazamos si no podemos descifrar
             self.rechazar(ws_id, "no se puede descifrar con su clave")
+            self.no_comprensible(ws_id, True)
             return None
         
         # El id de dentro (cifrado) tiene que coincidir con el de fuera o si no la rechazamos
         if m.get("ws_id") != ws_id:
             self.rechazar(ws_id, "el id cifrado no coincide")
             return None
+        self.no_comprensible(ws_id, False)
         return m
+
+    def no_comprensible(self, ws_id, si):
+        # Si la WS tiene otra clave no entendemos nada de lo que manda: fuera de servicio hasta que vuelva a cuadrar
+        est = self.estado.estaciones.get(ws_id)
+        if est is None or est.incomprensible == si:
+            return
+        est.incomprensible = si
+        if si:
+            self.estado.auditar("MENSAJES_NO_COMPRENSIBLES", f"{ws_id} manda mensajes no comprensibles (otra clave), FUERA DE SERVICIO", quien=ws_id, ip=est.ip, nivel="WARN")
+        else:
+            self.estado.auditar("CLAVE_OK", f"{ws_id} vuelve a usar la clave buena, se restaura", quien=ws_id, ip=est.ip)
+        self.estado.persistir(ws_id)

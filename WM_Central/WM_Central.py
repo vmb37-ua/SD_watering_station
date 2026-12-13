@@ -46,7 +46,9 @@ class ManejadorDatos():
                 coord.estado.auditar("MENSAJE_RECHAZADO", f"Trama de {self.ws_id} que no se puede descifrar", quien=self.ws_id, ip=self.ip, nivel="WARN")
                 self.comando = "ERR"
                 self.respuesta = f"ERR#{self.ws_id}#Mensaje no descifrable"
+                coord.no_comprensible(self.ws_id, True)
                 return
+            coord.no_comprensible(self.ws_id, False)
             self.clave = est.clave
             datos = texto
 

@@ -30,6 +30,8 @@ class Estacion:
         self.clave_desde = None
          # True si se le ha revocado y hay que crear otra autenticandose
         self.revocada = False
+        # True si lo ultimo que ha mandado no se ha podido descifrar (tiene otra clave)
+        self.incomprensible = False
         self.registrada = None
         # Ultima actualización de WM_W
         self.clima = None
@@ -46,7 +48,7 @@ class Estacion:
         if self.sesion and self.sesion["estado"] == "ACTIVO":
             return REGANDO
         # aqui manejamos el fuera de servicio cuando nos llega una alerta climática
-        if self.clave is None or self.alerta_clima():
+        if self.clave is None or self.incomprensible or self.alerta_clima():
             return FUERA_SERVICIO
         return DISPONIBLE
 
@@ -65,6 +67,8 @@ class Estacion:
             return "Bloqueada por CENTRAL"
         if self.clave is None:
             return "Clave revocada, pendiente de autenticarse" if self.revocada else "Sin clave de cifrado"
+        if self.incomprensible:
+            return "Mensajes no comprensibles"
         if self.alerta_clima():
             return f"Alerta climática: {self.alerta_clima()}"
         return None
