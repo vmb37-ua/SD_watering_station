@@ -38,8 +38,7 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command: >
       "for t in watering.requests watering.commands watering.telemetry watering.events watering.notifications; do
-         /opt/kafka/bin/kafka-topics.sh --bootstrap-server broker:29092
-           --create --if-not-exists --topic $$t --partitions 1 --replication-factor 1;
+         /opt/kafka/bin/kafka-topics.sh --bootstrap-server broker:29092 --create --if-not-exists --topic $$t --partitions 1 --replication-factor 1;
        done;
        echo 'topics listos';
        /opt/kafka/bin/kafka-topics.sh --bootstrap-server broker:29092 --list"
