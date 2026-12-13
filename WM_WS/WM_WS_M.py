@@ -6,6 +6,8 @@ REGISTRY = ""
 CA = None
 # Clave simetrica que nos da la central al autenticarnos, None si no tenemos
 CLAVE = None
+# La clave buena guardada mientras usamos una falsa (opcion 5 del menu), None si no
+CLAVE_BUENA = None
 # True si la central nos ha revocado la clave, entonces no se reconecta solo
 REVOCADA = False
 # El menu lo pone a True para que el bucle del main cierre la conexion con la central y se autentique otra vez
@@ -140,7 +142,7 @@ def baja_registry(id_ws):
 def conectar_central(ip, puerto, id_ws, ubicacion):
     # Una sola conexion que se queda abierta: saludo y AUTH
     # La central solo deja mandar ALERT y CLEAR por la misma conexion por la que se hizo el AUTH
-    global CLAVE
+    global CLAVE, CLAVE_BUENA
     # Sin credencial no podemos hacer el token, primero hay que darse de alta en el registry
     credencial = leer_credencial(id_ws)
     if credencial is None:
@@ -168,6 +170,7 @@ def conectar_central(ip, puerto, id_ws, ubicacion):
         # OK_AUTH#id#ubicacion#clave cifrada con nuestra credencial, solo nosotros la podemos abrir
         try:
             CLAVE = Fernet(credencial.encode()).decrypt(campos[3].encode()).decode()
+            CLAVE_BUENA = None
         except (InvalidToken, IndexError):
             print("No puedo descifrar la clave que me manda la central")
             central.close()
@@ -220,13 +223,14 @@ def abrir_servidor(puerto):
 # solo cambia RECONECTAR y el bucle del main es el que se vuelve a conectar
 
 def menu(id_ws, ubicacion):
-    global REVOCADA, RECONECTAR
+    global REVOCADA, RECONECTAR, CLAVE, CLAVE_BUENA
     while True:
         print("\n--- MENU", id_ws, "---")
         print("1. Alta en el registry")
         print("2. Baja en el registry")
         print("3. Volver a autenticarse en la central")
         print("4. Ver estado")
+        print("5. Cambiar la clave por una falsa / volver a la buena")
         try:
             opcion = input().strip()
         except EOFError:
@@ -251,6 +255,19 @@ def menu(id_ws, ubicacion):
             print("Dado de alta en el registry:", leer_credencial(id_ws) is not None)
             print("Autenticado en la central:", CLAVE is not None)
             print("Clave revocada:", REVOCADA)
+            print("Usando clave falsa:", CLAVE_BUENA is not None)
+        elif opcion == "5":
+            # Para probar: la clave cambia solo en la WS (monitor y engine), la central sigue con la buena
+            if CLAVE is None:
+                print("No tengo clave, primero hay que autenticarse")
+            elif CLAVE_BUENA is None:
+                CLAVE_BUENA = CLAVE
+                CLAVE = Fernet.generate_key().decode()
+                print("Ahora uso una clave falsa")
+            else:
+                CLAVE = CLAVE_BUENA
+                CLAVE_BUENA = None
+                print("Vuelvo a la clave buena")
         else:
             print("Opcion no valida")
 

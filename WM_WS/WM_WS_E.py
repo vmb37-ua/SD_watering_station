@@ -126,7 +126,7 @@ def escuchar_central():
         try:
             orden = json.loads(c.decrypt(sobre["data"].encode()))
         except (InvalidToken, KeyError, ValueError):
-            print("Orden ignorada, no viene cifrada con nuestra clave")
+            print("Mensajes de WM_Central no comprensibles, orden ignorada")
             continue
         print("Orden de la central:", orden["type"])
         if orden["type"] == "START":
